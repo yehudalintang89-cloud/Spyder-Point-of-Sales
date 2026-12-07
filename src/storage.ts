@@ -1,0 +1,969 @@
+import { useState, useCallback, useEffect, useMemo } from 'react';
+import {
+  RestaurantSettings,
+  Operator,
+  Category,
+  ModifierGroup,
+  MenuItem,
+  RestaurantTable,
+  Customer,
+  Order,
+  Shift,
+  Reservation,
+  WaitlistEntry,
+  DiscountRule,
+  StockLogEntry,
+  StockChange,
+} from './types';
+import { buildSeed } from './demoData';
+import { formatCents, recalculateOrderTotals } from './lib/totals';
+
+export { formatCents, recalculateOrderTotals };
+
+export const STORAGE_KEYS = {
+  SETTINGS: 'counter_pos_settings_id_v1',
+  OPERATORS: 'counter_pos_operators_id_v1',
+  ACTIVE_OPERATOR_ID: 'counter_pos_active_operator_id_id_v1',
+  CATEGORIES: 'counter_pos_categories_id_v1',
+  MODIFIER_GROUPS: 'counter_pos_modifier_groups_id_v1',
+  MENU_ITEMS: 'counter_pos_menu_items_id_v1',
+  TABLES: 'counter_pos_tables_id_v1',
+  CUSTOMERS: 'counter_pos_customers_id_v1',
+  SHIFTS: 'counter_pos_shifts_id_v1',
+  ORDERS: 'counter_pos_orders_id_v1',
+  ORDER_HISTORY: 'counter_pos_order_history_id_v1',
+  RESERVATIONS: 'counter_pos_reservations_id_v1',
+  WAITLIST: 'counter_pos_waitlist_id_v1',
+  DISCOUNT_RULES: 'counter_pos_discount_rules_id_v1',
+  STOCK_LOG: 'counter_pos_stock_log_id_v1',
+  CURRENT_REGISTER_ORDER_ID: 'counter_pos_current_reg_order_id_id_v1',
+  SEEDED_AT: 'counter_pos_seeded_at_id_v1',
+} as const;
+
+let quotaHandler: (() => void) | null = null;
+export function registerQuotaErrorHandler(fn: (() => void) | null) {
+  quotaHandler = fn;
+}
+
+export function writeKey(key: string, value: string): boolean {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    if (
+      err instanceof DOMException &&
+      (err.name === 'QuotaExceededError' || err.code === 22 || err.code === 1014)
+    ) {
+      quotaHandler?.();
+    }
+    return false;
+  }
+}
+
+function readJson<T>(key: string, fallback: T): T {
+  const raw = localStorage.getItem(key);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function removeV1Keys() {
+  const toDelete: string[] = [];
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith('counter_pos_') && (k.endsWith('_v1') || k.endsWith('_v2'))) {
+      toDelete.push(k);
+    }
+  }
+  for (const k of toDelete) {
+    localStorage.removeItem(k);
+  }
+}
+
+function writeSeedToStorage(seed: ReturnType<typeof buildSeed>) {
+  writeKey(STORAGE_KEYS.SETTINGS, JSON.stringify(seed.settings));
+  writeKey(STORAGE_KEYS.OPERATORS, JSON.stringify(seed.operators));
+  writeKey(STORAGE_KEYS.ACTIVE_OPERATOR_ID, seed.operators[0].id);
+  writeKey(STORAGE_KEYS.CATEGORIES, JSON.stringify(seed.categories));
+  writeKey(STORAGE_KEYS.MODIFIER_GROUPS, JSON.stringify(seed.modifierGroups));
+  writeKey(STORAGE_KEYS.MENU_ITEMS, JSON.stringify(seed.menuItems));
+  writeKey(STORAGE_KEYS.TABLES, JSON.stringify(seed.tables));
+  writeKey(STORAGE_KEYS.CUSTOMERS, JSON.stringify(seed.customers));
+  writeKey(STORAGE_KEYS.SHIFTS, JSON.stringify(seed.shifts));
+  writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(seed.orders));
+  writeKey(STORAGE_KEYS.ORDER_HISTORY, JSON.stringify(seed.orderHistory));
+  writeKey(STORAGE_KEYS.RESERVATIONS, JSON.stringify(seed.reservations));
+  writeKey(STORAGE_KEYS.WAITLIST, JSON.stringify(seed.waitlist));
+  writeKey(STORAGE_KEYS.DISCOUNT_RULES, JSON.stringify(seed.discountRules));
+  writeKey(STORAGE_KEYS.STOCK_LOG, JSON.stringify(seed.stockLog));
+  writeKey(STORAGE_KEYS.CURRENT_REGISTER_ORDER_ID, seed.currentRegisterOrderId);
+  writeKey(STORAGE_KEYS.SEEDED_AT, new Date().toISOString());
+}
+
+function ensureSeeded(): ReturnType<typeof buildSeed> | null {
+  if (!localStorage.getItem(STORAGE_KEYS.SEEDED_AT)) {
+    const seed = buildSeed(new Date());
+    writeSeedToStorage(seed);
+    removeV1Keys();
+    return seed;
+  }
+  return null;
+}
+
+export function formatTime(isoString: string): string {
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', hour12: false }).replace('.', ':');
+  } catch {
+    return isoString;
+  }
+}
+
+export function formatDateTime(isoString: string): string {
+  try {
+    const d = new Date(isoString);
+    return d.toLocaleString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).replace('.', ':');
+  } catch {
+    return isoString;
+  }
+}
+
+function downloadCSV(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.setAttribute('href', url);
+  link.setAttribute('download', filename);
+  link.style.visibility = 'hidden';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
+}
+
+export function exportOrdersCSV(orders: Order[], filename = `kopi_sudut_pesanan_${new Date().toISOString().split('T')[0]}.csv`): void {
+  const headers = [
+    'Nomor Pesanan',
+    'Dibuka Pada',
+    'Ditutup Pada',
+    'Tipe',
+    'Meja',
+    'Tamu',
+    'Pelanggan',
+    'Kasir/Staf',
+    'Status Layanan',
+    'Status Pembayaran',
+    'Subtotal (Rp)',
+    'Diskon (Rp)',
+    'Komplimen (Rp)',
+    'Bersih (Rp)',
+    'Biaya Layanan (Rp)',
+    'Pajak (Rp)',
+    'Total Tagihan (Rp)',
+    'Dibayar (Rp)',
+    'Refund (Rp)',
+  ];
+  const rows = orders.map((o) => {
+    const net = Math.max(0, o.subtotalCents - o.discountCents);
+    return [
+      o.orderNumber,
+      o.openedAt,
+      o.closedAt || '',
+      o.type === 'dine_in' ? 'Makan di Tempat' : 'Bawa Pulang',
+      o.tableNumber ? String(o.tableNumber) : 'Bawa Pulang',
+      String(o.guestCount),
+      o.customerName || '',
+      o.operatorName,
+      o.serviceStatus,
+      o.paymentStatus,
+      String(Math.round(o.subtotalCents / 100)),
+      String(Math.round((o.lineDiscountCents + o.orderDiscountCents) / 100)),
+      String(Math.round(o.compCents / 100)),
+      String(Math.round(net / 100)),
+      String(Math.round(o.serviceChargeCents / 100)),
+      String(Math.round(o.taxCents / 100)),
+      String(Math.round(o.totalDueCents / 100)),
+      String(Math.round(o.amountPaidCents / 100)),
+      String(Math.round(o.refundedAmountCents / 100)),
+    ];
+  });
+  const csv = [headers, ...rows]
+    .map((r) => r.map((f) => `"${String(f).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  downloadCSV(filename, csv);
+}
+
+export function exportPaymentsCSV(orders: Order[]): void {
+  const headers = ['Waktu', 'Nomor Pesanan', 'Metode', 'Jumlah (Rp)', 'Tip (Rp)', 'Diterima (Rp)', 'Kembalian (Rp)', 'Kasir', 'ID Shift'];
+  const rows: string[][] = [];
+  orders.forEach((o) => {
+    o.payments.forEach((p) => {
+      rows.push([
+        p.timestamp,
+        o.orderNumber,
+        p.method === 'cash' ? 'Tunai' : 'Kartu / QRIS',
+        String(Math.round(p.amountCents / 100)),
+        String(Math.round((p.tipCents || 0) / 100)),
+        p.tenderedCents ? String(Math.round(p.tenderedCents / 100)) : '',
+        p.changeDueCents ? String(Math.round(p.changeDueCents / 100)) : '',
+        p.operatorName,
+        p.shiftId || '',
+      ]);
+    });
+  });
+  const csv = [headers, ...rows]
+    .map((r) => r.map((f) => `"${String(f).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  downloadCSV(`kopi_sudut_pembayaran_${new Date().toISOString().split('T')[0]}.csv`, csv);
+}
+
+export function exportShiftsCSV(shifts: Shift[]): void {
+  const headers = ['ID Shift', 'Kasir', 'Status', 'Dibuka', 'Ditutup', 'Modal Awal (Rp)', 'Penjualan Tunai (Rp)', 'Refund Tunai (Rp)', 'Kas Masuk (Rp)', 'Kas Keluar (Rp)', 'Kas Seharusnya (Rp)', 'Kas Dihitung (Rp)', 'Selisih (Rp)', 'Catatan'];
+  const rows = shifts.map((s) => [
+    s.id,
+    s.operatorName,
+    s.status === 'open' ? 'Buka' : 'Tutup',
+    s.openedAt,
+    s.closedAt || '',
+    String(Math.round(s.openingFloatCents / 100)),
+    String(Math.round(s.cashSalesCents / 100)),
+    String(Math.round(s.cashRefundsCents / 100)),
+    String(Math.round(s.paidInCents / 100)),
+    String(Math.round(s.paidOutCents / 100)),
+    String(Math.round(s.expectedCashCents / 100)),
+    s.countedCashCents !== null ? String(Math.round(s.countedCashCents / 100)) : '',
+    s.varianceCents !== null ? String(Math.round(s.varianceCents / 100)) : '',
+    s.varianceNote || '',
+  ]);
+  const csv = [headers, ...rows]
+    .map((r) => r.map((f) => `"${String(f).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  downloadCSV(`kopi_sudut_shift_${new Date().toISOString().split('T')[0]}.csv`, csv);
+}
+
+export function exportMenuCSV(menuItems: MenuItem[], categories: Category[]): void {
+  const headers = ['Kode', 'Nama', 'Kategori', 'Stasiun', 'Harga (Rp)', 'Kategori Pajak', 'Tersedia', 'Pantau Stok', 'Stok Saat Ini', 'Stok Par', 'Deskripsi'];
+  const catMap = new Map(categories.map((c) => [c.id, c.name]));
+  const rows = menuItems.map((m) => [
+    m.code,
+    m.name,
+    catMap.get(m.category) || m.category,
+    m.station,
+    String(Math.round(m.priceCents / 100)),
+    m.taxCategory === 'standard' ? 'Standar' : 'Bebas Pajak',
+    m.available ? 'Ya' : 'Tidak',
+    m.trackStock ? 'Ya' : 'Tidak',
+    String(m.stockOnHand),
+    String(m.parLevel),
+    m.description,
+  ]);
+  const csv = [headers, ...rows]
+    .map((r) => r.map((f) => `"${String(f).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  downloadCSV(`kopi_sudut_menu_${new Date().toISOString().split('T')[0]}.csv`, csv);
+}
+
+export function exportCustomersCSV(customers: Customer[]): void {
+  const headers = ['Nama', 'Telepon', 'Email', 'Jml Pesanan', 'Kunjungan Terakhir', 'Total Belanja (Rp)', 'Catatan'];
+  const rows = customers.map((c) => [
+    c.name,
+    c.phone,
+    c.email,
+    String(c.orderCount),
+    c.lastVisit || '',
+    String(Math.round(c.netPaidCents / 100)),
+    c.serviceNotes,
+  ]);
+  const csv = [headers, ...rows]
+    .map((r) => r.map((f) => `"${String(f).replace(/"/g, '""')}"`).join(','))
+    .join('\n');
+  downloadCSV(`kopi_sudut_pelanggan_${new Date().toISOString().split('T')[0]}.csv`, csv);
+}
+
+export function computeStorageBytesUsed(): number {
+  let chars = 0;
+  for (let i = 0; i < localStorage.length; i++) {
+    const k = localStorage.key(i);
+    if (k && k.startsWith('counter_pos_')) {
+      const v = localStorage.getItem(k) || '';
+      chars += k.length + v.length;
+    }
+  }
+  return chars * 2;
+}
+
+export function useStorage() {
+  const initialSeed = useMemo(() => ensureSeeded(), []);
+
+  const [settings, setSettingsState] = useState<RestaurantSettings>(() =>
+    initialSeed ? initialSeed.settings : readJson(STORAGE_KEYS.SETTINGS, buildSeed(new Date()).settings)
+  );
+  const [operators, setOperatorsState] = useState<Operator[]>(() =>
+    initialSeed ? initialSeed.operators : readJson(STORAGE_KEYS.OPERATORS, [])
+  );
+  const [activeOperatorId, setActiveOperatorIdState] = useState<string>(() =>
+    localStorage.getItem(STORAGE_KEYS.ACTIVE_OPERATOR_ID) || 'op-1'
+  );
+  const [categories, setCategoriesState] = useState<Category[]>(() =>
+    initialSeed ? initialSeed.categories : readJson(STORAGE_KEYS.CATEGORIES, [])
+  );
+  const [modifierGroups, setModifierGroupsState] = useState<ModifierGroup[]>(() =>
+    initialSeed ? initialSeed.modifierGroups : readJson(STORAGE_KEYS.MODIFIER_GROUPS, [])
+  );
+  const [menuItems, setMenuItemsState] = useState<MenuItem[]>(() =>
+    initialSeed ? initialSeed.menuItems : readJson(STORAGE_KEYS.MENU_ITEMS, [])
+  );
+  const [tables, setTablesState] = useState<RestaurantTable[]>(() =>
+    initialSeed ? initialSeed.tables : readJson(STORAGE_KEYS.TABLES, [])
+  );
+  const [customers, setCustomersState] = useState<Customer[]>(() =>
+    initialSeed ? initialSeed.customers : readJson(STORAGE_KEYS.CUSTOMERS, [])
+  );
+  const [shifts, setShiftsState] = useState<Shift[]>(() =>
+    initialSeed ? initialSeed.shifts : readJson(STORAGE_KEYS.SHIFTS, [])
+  );
+  const [orders, setOrdersState] = useState<Order[]>(() =>
+    initialSeed ? initialSeed.orders : readJson(STORAGE_KEYS.ORDERS, [])
+  );
+  const [orderHistory, setOrderHistoryState] = useState<Order[]>(() =>
+    initialSeed ? initialSeed.orderHistory : readJson(STORAGE_KEYS.ORDER_HISTORY, [])
+  );
+  const [reservations, setReservationsState] = useState<Reservation[]>(() =>
+    initialSeed ? initialSeed.reservations : readJson(STORAGE_KEYS.RESERVATIONS, [])
+  );
+  const [waitlist, setWaitlistState] = useState<WaitlistEntry[]>(() =>
+    initialSeed ? initialSeed.waitlist : readJson(STORAGE_KEYS.WAITLIST, [])
+  );
+  const [discountRules, setDiscountRulesState] = useState<DiscountRule[]>(() =>
+    initialSeed ? initialSeed.discountRules : readJson(STORAGE_KEYS.DISCOUNT_RULES, [])
+  );
+  const [stockLog, setStockLogState] = useState<StockLogEntry[]>(() =>
+    initialSeed ? initialSeed.stockLog : readJson(STORAGE_KEYS.STOCK_LOG, [])
+  );
+  const [currentRegisterOrderId, setCurrentRegisterOrderIdState] = useState<string>(() =>
+    localStorage.getItem(STORAGE_KEYS.CURRENT_REGISTER_ORDER_ID) || ''
+  );
+  const [storageBytesUsed, setStorageBytesUsed] = useState<number>(() => computeStorageBytesUsed());
+
+  const refreshStorageBytes = useCallback(() => {
+    setStorageBytesUsed(computeStorageBytesUsed());
+  }, []);
+
+  // Cross-tab live updates
+  useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (!e.key || !e.key.startsWith('counter_pos_') || !e.key.endsWith('_id_v1')) return;
+      switch (e.key) {
+        case STORAGE_KEYS.SETTINGS:
+          setSettingsState((prev) => readJson(STORAGE_KEYS.SETTINGS, prev));
+          break;
+        case STORAGE_KEYS.OPERATORS:
+          setOperatorsState((prev) => readJson(STORAGE_KEYS.OPERATORS, prev));
+          break;
+        case STORAGE_KEYS.ACTIVE_OPERATOR_ID:
+          setActiveOperatorIdState(localStorage.getItem(STORAGE_KEYS.ACTIVE_OPERATOR_ID) || 'op-1');
+          break;
+        case STORAGE_KEYS.CATEGORIES:
+          setCategoriesState((prev) => readJson(STORAGE_KEYS.CATEGORIES, prev));
+          break;
+        case STORAGE_KEYS.MODIFIER_GROUPS:
+          setModifierGroupsState((prev) => readJson(STORAGE_KEYS.MODIFIER_GROUPS, prev));
+          break;
+        case STORAGE_KEYS.MENU_ITEMS:
+          setMenuItemsState((prev) => readJson(STORAGE_KEYS.MENU_ITEMS, prev));
+          break;
+        case STORAGE_KEYS.TABLES:
+          setTablesState((prev) => readJson(STORAGE_KEYS.TABLES, prev));
+          break;
+        case STORAGE_KEYS.CUSTOMERS:
+          setCustomersState((prev) => readJson(STORAGE_KEYS.CUSTOMERS, prev));
+          break;
+        case STORAGE_KEYS.SHIFTS:
+          setShiftsState((prev) => readJson(STORAGE_KEYS.SHIFTS, prev));
+          break;
+        case STORAGE_KEYS.ORDERS:
+          setOrdersState((prev) => readJson(STORAGE_KEYS.ORDERS, prev));
+          break;
+        case STORAGE_KEYS.ORDER_HISTORY:
+          setOrderHistoryState((prev) => readJson(STORAGE_KEYS.ORDER_HISTORY, prev));
+          break;
+        case STORAGE_KEYS.RESERVATIONS:
+          setReservationsState((prev) => readJson(STORAGE_KEYS.RESERVATIONS, prev));
+          break;
+        case STORAGE_KEYS.WAITLIST:
+          setWaitlistState((prev) => readJson(STORAGE_KEYS.WAITLIST, prev));
+          break;
+        case STORAGE_KEYS.DISCOUNT_RULES:
+          setDiscountRulesState((prev) => readJson(STORAGE_KEYS.DISCOUNT_RULES, prev));
+          break;
+        case STORAGE_KEYS.STOCK_LOG:
+          setStockLogState((prev) => readJson(STORAGE_KEYS.STOCK_LOG, prev));
+          break;
+        case STORAGE_KEYS.CURRENT_REGISTER_ORDER_ID:
+          setCurrentRegisterOrderIdState(localStorage.getItem(STORAGE_KEYS.CURRENT_REGISTER_ORDER_ID) || '');
+          break;
+      }
+      refreshStorageBytes();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [refreshStorageBytes]);
+
+  const activeOperator =
+    operators.find((o) => o.id === activeOperatorId) || operators[0];
+  const currentShift = shifts.find((s) => s.status === 'open');
+
+  const saveSettingsFn = useCallback((newSettings: RestaurantSettings) => {
+    setSettingsState(newSettings);
+    writeKey(STORAGE_KEYS.SETTINGS, JSON.stringify(newSettings));
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveOperatorsFn = useCallback((newOperators: Operator[]) => {
+    setOperatorsState(newOperators);
+    writeKey(STORAGE_KEYS.OPERATORS, JSON.stringify(newOperators));
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const setActiveOperatorIdFn = useCallback((id: string) => {
+    setActiveOperatorIdState(id);
+    writeKey(STORAGE_KEYS.ACTIVE_OPERATOR_ID, id);
+  }, []);
+
+  const setCurrentRegisterOrderIdFn = useCallback((id: string) => {
+    setCurrentRegisterOrderIdState(id);
+    writeKey(STORAGE_KEYS.CURRENT_REGISTER_ORDER_ID, id);
+  }, []);
+
+  const saveMenuItemFn = useCallback((item: MenuItem) => {
+    setMenuItemsState((prev) => {
+      const exists = prev.some((m) => m.id === item.id);
+      const next = exists ? prev.map((m) => (m.id === item.id ? item : m)) : [...prev, item];
+      writeKey(STORAGE_KEYS.MENU_ITEMS, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveCategoryFn = useCallback((cat: Category) => {
+    setCategoriesState((prev) => {
+      const exists = prev.some((c) => c.id === cat.id);
+      const next = exists ? prev.map((c) => (c.id === cat.id ? cat : c)) : [...prev, cat];
+      writeKey(STORAGE_KEYS.CATEGORIES, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveCategoriesBatchFn = useCallback((newCategories: Category[]) => {
+    setCategoriesState(newCategories);
+    writeKey(STORAGE_KEYS.CATEGORIES, JSON.stringify(newCategories));
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveModifierGroupFn = useCallback((group: ModifierGroup) => {
+    setModifierGroupsState((prev) => {
+      const exists = prev.some((g) => g.id === group.id);
+      const next = exists ? prev.map((g) => (g.id === group.id ? group : g)) : [...prev, group];
+      writeKey(STORAGE_KEYS.MODIFIER_GROUPS, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveTableFn = useCallback((table: RestaurantTable) => {
+    setTablesState((prev) => {
+      const exists = prev.some((t) => t.id === table.id);
+      const next = exists ? prev.map((t) => (t.id === table.id ? table : t)) : [...prev, table];
+      writeKey(STORAGE_KEYS.TABLES, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveTablesBatchFn = useCallback((newTables: RestaurantTable[]) => {
+    setTablesState(newTables);
+    writeKey(STORAGE_KEYS.TABLES, JSON.stringify(newTables));
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveOrderFn = useCallback(
+    (order: Order) => {
+      const menuMap = new Map<string, MenuItem>(menuItems.map((m) => [m.id, m]));
+      const ruleMap = new Map<string, DiscountRule>(discountRules.map((r) => [r.id, r]));
+      const recalculated = recalculateOrderTotals(order, settings, menuMap, ruleMap);
+      setOrdersState((prev) => {
+        const exists = prev.some((o) => o.id === recalculated.id);
+        const next = exists
+          ? prev.map((o) => (o.id === recalculated.id ? recalculated : o))
+          : [recalculated, ...prev];
+        writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(next));
+        return next;
+      });
+      refreshStorageBytes();
+      return recalculated;
+    },
+    [menuItems, discountRules, settings, refreshStorageBytes]
+  );
+
+  const createDraftOrderFn = useCallback(
+    (
+      type: 'dine_in' | 'takeaway',
+      tableNumber: number | null,
+      guestCount: number,
+      customer: Customer | null = null,
+      reservationId: string | null = null
+    ): Order => {
+      const ordNum = `${settings.receiptPrefix}${settings.nextReceiptNumber}`;
+      const newOrder: Order = {
+        id: `ord-${Date.now()}-${Math.floor(Math.random() * 1000)}`,
+        orderNumber: ordNum,
+        type,
+        tableNumber,
+        guestCount,
+        customerId: customer?.id || null,
+        customerName: customer?.name || null,
+        operatorId: activeOperator.id,
+        operatorName: activeOperator.name,
+        shiftId: currentShift?.id || null,
+        serviceStatus: 'draft',
+        paymentStatus: 'unpaid',
+        openedAt: new Date().toISOString(),
+        sentAt: null,
+        closedAt: null,
+        lines: [],
+        prepNote: '',
+        internalNote: '',
+        orderDiscounts: [],
+        subtotalCents: 0,
+        lineDiscountCents: 0,
+        compCents: 0,
+        happyHourCents: 0,
+        orderDiscountCents: 0,
+        discountCents: 0,
+        serviceChargeCents: 0,
+        taxCents: 0,
+        totalDueCents: 0,
+        amountPaidCents: 0,
+        refundedAmountCents: 0,
+        payments: [],
+        refunds: [],
+        timeline: [
+          {
+            timestamp: new Date().toISOString(),
+            description: 'Pesanan dibuat',
+            operatorName: activeOperator.name,
+          },
+        ],
+        reservationId,
+      };
+      saveSettingsFn({
+        ...settings,
+        nextReceiptNumber: settings.nextReceiptNumber + 1,
+      });
+      return newOrder;
+    },
+    [settings, activeOperator, currentShift, saveSettingsFn]
+  );
+
+  const openShiftFn = useCallback(
+    (openingFloatCents: number, notes: string) => {
+      const now = new Date().toISOString();
+      const newShift: Shift = {
+        id: `shift-${Date.now()}`,
+        operatorId: activeOperator.id,
+        operatorName: activeOperator.name,
+        openedAt: now,
+        closedAt: null,
+        openingFloatCents,
+        status: 'open',
+        cashSalesCents: 0,
+        cashRefundsCents: 0,
+        paidInCents: 0,
+        paidOutCents: 0,
+        expectedCashCents: openingFloatCents,
+        countedCashCents: null,
+        varianceCents: null,
+        varianceNote: notes || null,
+        movements: [],
+      };
+      setShiftsState((prev) => {
+        const next = [newShift, ...prev];
+        writeKey(STORAGE_KEYS.SHIFTS, JSON.stringify(next));
+        return next;
+      });
+      refreshStorageBytes();
+    },
+    [activeOperator, refreshStorageBytes]
+  );
+
+  const closeShiftFn = useCallback(
+    (countedCashCents: number, closingNotes: string, expectedCashOverride?: number) => {
+      if (!currentShift) return;
+      const now = new Date().toISOString();
+      const expected =
+        expectedCashOverride !== undefined
+          ? expectedCashOverride
+          : currentShift.expectedCashCents;
+      const variance = countedCashCents - expected;
+      const updatedShift: Shift = {
+        ...currentShift,
+        status: 'closed',
+        closedAt: now,
+        expectedCashCents: expected,
+        countedCashCents,
+        varianceCents: variance,
+        varianceNote: closingNotes || currentShift.varianceNote,
+      };
+      setShiftsState((prev) => {
+        const next = prev.map((s) => (s.id === currentShift.id ? updatedShift : s));
+        writeKey(STORAGE_KEYS.SHIFTS, JSON.stringify(next));
+        return next;
+      });
+      refreshStorageBytes();
+    },
+    [currentShift, refreshStorageBytes]
+  );
+
+  const addCashMovementFn = useCallback(
+    (type: 'paid_in' | 'paid_out', amountCents: number, reason: string) => {
+      if (!currentShift) return;
+      const now = new Date().toISOString();
+      const movement = {
+        id: `mov-${Date.now()}`,
+        timestamp: now,
+        type,
+        amountCents,
+        reason,
+        operatorId: activeOperator.id,
+        operatorName: activeOperator.name,
+      };
+      const nextMovements = [...currentShift.movements, movement];
+      const nextPaidIn = currentShift.paidInCents + (type === 'paid_in' ? amountCents : 0);
+      const nextPaidOut = currentShift.paidOutCents + (type === 'paid_out' ? amountCents : 0);
+      const nextExpected =
+        currentShift.openingFloatCents +
+        currentShift.cashSalesCents -
+        currentShift.cashRefundsCents +
+        nextPaidIn -
+        nextPaidOut;
+
+      const updatedShift: Shift = {
+        ...currentShift,
+        movements: nextMovements,
+        paidInCents: nextPaidIn,
+        paidOutCents: nextPaidOut,
+        expectedCashCents: nextExpected,
+      };
+
+      setShiftsState((prev) => {
+        const next = prev.map((s) => (s.id === currentShift.id ? updatedShift : s));
+        writeKey(STORAGE_KEYS.SHIFTS, JSON.stringify(next));
+        return next;
+      });
+      refreshStorageBytes();
+    },
+    [currentShift, activeOperator, refreshStorageBytes]
+  );
+
+  const saveCustomerFn = useCallback((cust: Customer) => {
+    setCustomersState((prev) => {
+      const exists = prev.some((c) => c.id === cust.id);
+      const next = exists ? prev.map((c) => (c.id === cust.id ? cust : c)) : [...prev, cust];
+      writeKey(STORAGE_KEYS.CUSTOMERS, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveReservationFn = useCallback((r: Reservation) => {
+    setReservationsState((prev) => {
+      const exists = prev.some((x) => x.id === r.id);
+      const next = exists ? prev.map((x) => (x.id === r.id ? r : x)) : [...prev, r];
+      writeKey(STORAGE_KEYS.RESERVATIONS, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveWaitlistEntryFn = useCallback((w: WaitlistEntry) => {
+    setWaitlistState((prev) => {
+      const exists = prev.some((x) => x.id === w.id);
+      const next = exists ? prev.map((x) => (x.id === w.id ? w : x)) : [...prev, w];
+      writeKey(STORAGE_KEYS.WAITLIST, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const saveDiscountRuleFn = useCallback((rule: DiscountRule) => {
+    setDiscountRulesState((prev) => {
+      const exists = prev.some((x) => x.id === rule.id);
+      const next = exists ? prev.map((x) => (x.id === rule.id ? rule : x)) : [...prev, rule];
+      writeKey(STORAGE_KEYS.DISCOUNT_RULES, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const deleteDiscountRuleFn = useCallback((id: string) => {
+    setDiscountRulesState((prev) => {
+      const next = prev.filter((x) => x.id !== id);
+      writeKey(STORAGE_KEYS.DISCOUNT_RULES, JSON.stringify(next));
+      return next;
+    });
+    refreshStorageBytes();
+  }, [refreshStorageBytes]);
+
+  const applyStockChangesFn = useCallback(
+    (changes: StockChange[]) => {
+      if (changes.length === 0) return;
+      const nowIso = new Date().toISOString();
+      const opName = activeOperator?.name || 'Staf';
+      const newLogs: StockLogEntry[] = [];
+
+      setMenuItemsState((prevItems) => {
+        const nextItems = prevItems.map((item) => {
+          const itemChanges = changes.filter((c) => c.menuItemId === item.id);
+          if (itemChanges.length === 0 || !item.trackStock) return item;
+
+          let updated = { ...item };
+          for (const c of itemChanges) {
+            const prevQty = updated.stockOnHand;
+            let nextQty = prevQty;
+            let delta = 0;
+            if (c.setTo !== undefined) {
+              nextQty = Math.max(0, Math.round(c.setTo));
+              delta = nextQty - prevQty;
+            } else if (c.change !== undefined) {
+              nextQty = Math.max(0, prevQty + Math.round(c.change));
+              delta = nextQty - prevQty;
+            }
+            updated.stockOnHand = nextQty;
+            newLogs.push({
+              id: `slog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              timestamp: nowIso,
+              menuItemId: updated.id,
+              itemName: updated.name,
+              change: delta,
+              balanceAfter: nextQty,
+              reason: c.reason,
+              note: c.note,
+              operatorName: opName,
+            });
+
+            if (nextQty === 0) {
+              if (updated.available || !updated.autoEightySixed) {
+                updated.available = false;
+                updated.autoEightySixed = true;
+                newLogs.push({
+                  id: `slog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                  timestamp: nowIso,
+                  menuItemId: updated.id,
+                  itemName: updated.name,
+                  change: 0,
+                  balanceAfter: 0,
+                  reason: 'auto_86',
+                  note: 'Stok habis: otomatis ditandai habis',
+                  operatorName: opName,
+                });
+              }
+            } else if (nextQty > 0 && updated.autoEightySixed) {
+              updated.available = true;
+              updated.autoEightySixed = false;
+              newLogs.push({
+                id: `slog-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+                timestamp: nowIso,
+                menuItemId: updated.id,
+                itemName: updated.name,
+                change: 0,
+                balanceAfter: nextQty,
+                reason: 'back_in_stock',
+                note: 'Stok tersedia kembali',
+                operatorName: opName,
+              });
+            }
+          }
+          return updated;
+        });
+
+        writeKey(STORAGE_KEYS.MENU_ITEMS, JSON.stringify(nextItems));
+        return nextItems;
+      });
+
+      if (newLogs.length > 0) {
+        setStockLogState((prevLog) => {
+          const nextLog = [...newLogs.reverse(), ...prevLog];
+          writeKey(STORAGE_KEYS.STOCK_LOG, JSON.stringify(nextLog));
+          return nextLog;
+        });
+      }
+      refreshStorageBytes();
+    },
+    [activeOperator, refreshStorageBytes]
+  );
+
+  const bumpLinesFn = useCallback(
+    (orderId: string, lineIds: string[]) => {
+      const nowIso = new Date().toISOString();
+      const idSet = new Set(lineIds);
+      let becameReady: Order | null = null;
+
+      setOrdersState((prev) => {
+        const next = prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const nextLines = o.lines.map((l) =>
+            idSet.has(l.id) ? { ...l, bumpedAt: nowIso } : l
+          );
+          const sentNonVoided = nextLines.filter((l) => l.sent && !l.voided);
+          const allBumped = sentNonVoided.length > 0 && sentNonVoided.every((l) => l.bumpedAt !== null);
+          const anyBumped = sentNonVoided.some((l) => l.bumpedAt !== null);
+          let nextStatus = o.serviceStatus;
+          const nextTimeline = [...o.timeline];
+
+          if (allBumped && (o.serviceStatus === 'sent' || o.serviceStatus === 'preparing')) {
+            nextStatus = 'ready';
+            nextTimeline.push({
+              timestamp: nowIso,
+              description: 'Dapur/Bar menandai semua pesanan siap',
+              operatorName: activeOperator?.name || 'Dapur',
+            });
+          } else if (anyBumped && o.serviceStatus === 'sent') {
+            nextStatus = 'preparing';
+            nextTimeline.push({
+              timestamp: nowIso,
+              description: 'Dapur/Bar mulai menyiapkan pesanan',
+              operatorName: activeOperator?.name || 'Dapur',
+            });
+          }
+
+          const updated = { ...o, lines: nextLines, serviceStatus: nextStatus, timeline: nextTimeline };
+          if (nextStatus === 'ready' && o.serviceStatus !== 'ready') {
+            becameReady = updated;
+          }
+          return updated;
+        });
+        writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(next));
+        return next;
+      });
+
+      refreshStorageBytes();
+      return becameReady as Order | null;
+    },
+    [activeOperator, refreshStorageBytes]
+  );
+
+  const unbumpLinesFn = useCallback(
+    (orderId: string, lineIds: string[]) => {
+      const idSet = new Set(lineIds);
+      setOrdersState((prev) => {
+        const next = prev.map((o) => {
+          if (o.id !== orderId) return o;
+          const nextLines = o.lines.map((l) =>
+            idSet.has(l.id) ? { ...l, bumpedAt: null } : l
+          );
+          const nextStatus = o.serviceStatus === 'ready' ? 'preparing' : o.serviceStatus;
+          return { ...o, lines: nextLines, serviceStatus: nextStatus };
+        });
+        writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(next));
+        return next;
+      });
+      refreshStorageBytes();
+    },
+    [refreshStorageBytes]
+  );
+
+  const exportCSVFn = useCallback(
+    (type: 'orders' | 'history' | 'payments' | 'shifts' | 'menu' | 'customers') => {
+      if (type === 'orders') exportOrdersCSV(orders);
+      else if (type === 'history')
+        exportOrdersCSV(
+          orderHistory,
+          `kopi_sudut_riwayat_14h_${new Date().toISOString().split('T')[0]}.csv`
+        );
+      else if (type === 'payments') exportPaymentsCSV(orders);
+      else if (type === 'shifts') exportShiftsCSV(shifts);
+      else if (type === 'menu') exportMenuCSV(menuItems, categories);
+      else if (type === 'customers') exportCustomersCSV(customers);
+    },
+    [orders, orderHistory, shifts, menuItems, categories, customers]
+  );
+
+  const resetAllDataFn = useCallback(() => {
+    const seed = buildSeed(new Date());
+    writeSeedToStorage(seed);
+    setSettingsState(seed.settings);
+    setOperatorsState(seed.operators);
+    setActiveOperatorIdState(seed.operators[0].id);
+    setCategoriesState(seed.categories);
+    setModifierGroupsState(seed.modifierGroups);
+    setMenuItemsState(seed.menuItems);
+    setTablesState(seed.tables);
+    setCustomersState(seed.customers);
+    setShiftsState(seed.shifts);
+    setOrdersState(seed.orders);
+    setOrderHistoryState(seed.orderHistory);
+    setReservationsState(seed.reservations);
+    setWaitlistState(seed.waitlist);
+    setDiscountRulesState(seed.discountRules);
+    setStockLogState(seed.stockLog);
+    setCurrentRegisterOrderIdState(seed.currentRegisterOrderId);
+    refreshStorageBytes();
+    return seed;
+  }, [refreshStorageBytes]);
+
+  return {
+    settings,
+    operators,
+    activeOperator,
+    menuItems,
+    categories,
+    modifierGroups,
+    tables,
+    customers,
+    shifts,
+    orders,
+    orderHistory,
+    reservations,
+    waitlist,
+    discountRules,
+    stockLog,
+    currentShift,
+    currentRegisterOrderId,
+    storageBytesUsed,
+    saveSettings: saveSettingsFn,
+    saveOperators: saveOperatorsFn,
+    setActiveOperatorId: setActiveOperatorIdFn,
+    setCurrentRegisterOrderId: setCurrentRegisterOrderIdFn,
+    saveMenuItem: saveMenuItemFn,
+    saveCategory: saveCategoryFn,
+    saveCategoriesBatch: saveCategoriesBatchFn,
+    saveModifierGroup: saveModifierGroupFn,
+    saveTable: saveTableFn,
+    saveTablesBatch: saveTablesBatchFn,
+    saveOrder: saveOrderFn,
+    createDraftOrder: createDraftOrderFn,
+    openShift: openShiftFn,
+    closeShift: closeShiftFn,
+    addCashMovement: addCashMovementFn,
+    saveCustomer: saveCustomerFn,
+    saveReservation: saveReservationFn,
+    saveWaitlistEntry: saveWaitlistEntryFn,
+    saveDiscountRule: saveDiscountRuleFn,
+    deleteDiscountRule: deleteDiscountRuleFn,
+    applyStockChanges: applyStockChangesFn,
+    bumpLines: bumpLinesFn,
+    unbumpLines: unbumpLinesFn,
+    exportCSV: exportCSVFn,
+    resetAllData: resetAllDataFn,
+  };
+}
