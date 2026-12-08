@@ -203,7 +203,7 @@ export function exportOrdersCSV(orders: Order[], filename = `kopi_sudut_pesanan_
 }
 
 export function exportPaymentsCSV(orders: Order[]): void {
-  const headers = ['Waktu', 'Nomor Pesanan', 'Metode', 'Jumlah (Rp)', 'Tip (Rp)', 'Diterima (Rp)', 'Kembalian (Rp)', 'Kasir', 'ID Shift'];
+  const headers = ['Waktu', 'Nomor Pesanan', 'Metode', 'Jumlah (Rp)', 'Diterima (Rp)', 'Kembalian (Rp)', 'Kasir', 'ID Shift'];
   const rows: string[][] = [];
   orders.forEach((o) => {
     o.payments.forEach((p) => {
@@ -212,7 +212,6 @@ export function exportPaymentsCSV(orders: Order[]): void {
         o.orderNumber,
         p.method === 'cash' ? 'Tunai' : 'Kartu / QRIS',
         String(Math.round(p.amountCents / 100)),
-        String(Math.round((p.tipCents || 0) / 100)),
         p.tenderedCents ? String(Math.round(p.tenderedCents / 100)) : '',
         p.changeDueCents ? String(Math.round(p.changeDueCents / 100)) : '',
         p.operatorName,
@@ -816,7 +815,7 @@ export function useStorage() {
     (orderId: string, lineIds: string[]) => {
       const nowIso = new Date().toISOString();
       const idSet = new Set(lineIds);
-      let becameReady: Order | null = null;
+      let completedOrder: Order | null = null;
 
       setOrdersState((prev) => {
         const next = prev.map((o) => {
@@ -828,27 +827,47 @@ export function useStorage() {
           const allBumped = sentNonVoided.length > 0 && sentNonVoided.every((l) => l.bumpedAt !== null);
           const anyBumped = sentNonVoided.some((l) => l.bumpedAt !== null);
           let nextStatus = o.serviceStatus;
+          let nextClosedAt = o.closedAt;
           const nextTimeline = [...o.timeline];
 
           if (allBumped && (o.serviceStatus === 'sent' || o.serviceStatus === 'preparing')) {
-            nextStatus = 'ready';
-            nextTimeline.push({
-              timestamp: nowIso,
-              description: 'Dapur/Bar menandai semua pesanan siap',
-              operatorName: activeOperator?.name || 'Dapur',
-            });
+            if (o.paymentStatus === 'paid') {
+              nextStatus = 'closed';
+              nextClosedAt = nowIso;
+              nextTimeline.push({
+                timestamp: nowIso,
+                description: 'Semua pesanan siap disajikan; pesanan lunas selesai dan ditutup',
+                operatorName: activeOperator?.name || 'Kasir',
+              });
+            } else {
+              nextStatus = 'ready';
+              nextTimeline.push({
+                timestamp: nowIso,
+                description: 'Semua pesanan siap disajikan (menunggu pelunasan Open Bill)',
+                operatorName: activeOperator?.name || 'Kasir',
+              });
+            }
           } else if (anyBumped && o.serviceStatus === 'sent') {
             nextStatus = 'preparing';
             nextTimeline.push({
               timestamp: nowIso,
-              description: 'Dapur/Bar mulai menyiapkan pesanan',
-              operatorName: activeOperator?.name || 'Dapur',
+              description: 'Pesanan mulai disiapkan',
+              operatorName: activeOperator?.name || 'Kasir',
             });
           }
 
-          const updated = { ...o, lines: nextLines, serviceStatus: nextStatus, timeline: nextTimeline };
-          if (nextStatus === 'ready' && o.serviceStatus !== 'ready') {
-            becameReady = updated;
+          const updated: Order = {
+            ...o,
+            lines: nextLines,
+            serviceStatus: nextStatus,
+            closedAt: nextClosedAt,
+            timeline: nextTimeline,
+          };
+          if (
+            (nextStatus === 'ready' || nextStatus === 'closed') &&
+            o.serviceStatus !== nextStatus
+          ) {
+            completedOrder = updated;
           }
           return updated;
         });
@@ -857,7 +876,7 @@ export function useStorage() {
       });
 
       refreshStorageBytes();
-      return becameReady as Order | null;
+      return completedOrder as Order | null;
     },
     [activeOperator, refreshStorageBytes]
   );
@@ -871,8 +890,16 @@ export function useStorage() {
           const nextLines = o.lines.map((l) =>
             idSet.has(l.id) ? { ...l, bumpedAt: null } : l
           );
-          const nextStatus = o.serviceStatus === 'ready' ? 'preparing' : o.serviceStatus;
-          return { ...o, lines: nextLines, serviceStatus: nextStatus };
+          const nextStatus =
+            o.serviceStatus === 'ready' || o.serviceStatus === 'closed'
+              ? 'preparing'
+              : o.serviceStatus;
+          return {
+            ...o,
+            lines: nextLines,
+            serviceStatus: nextStatus,
+            closedAt: nextStatus === 'preparing' ? null : o.closedAt,
+          };
         });
         writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(next));
         return next;

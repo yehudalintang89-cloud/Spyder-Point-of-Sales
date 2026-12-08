@@ -148,7 +148,7 @@ export function ModifierDialog({
           {/* Header */}
           <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/70 shrink-0">
             <div>
-              <h3 id="modifier-dialog-title" className="font-serif font-semibold text-lg text-slate-900 leading-tight">
+              <h3 id="modifier-dialog-title" className="font-display font-bold text-lg text-slate-900 leading-tight">
                 {item.name}
               </h3>
               <p className="text-[13px] text-slate-500 mt-0.5 tabular-nums">
@@ -167,7 +167,7 @@ export function ModifierDialog({
           </div>
 
           {/* Scrollable Form Body */}
-          <div className="p-4 sm:p-6 overflow-y-auto flex flex-col gap-5 sm:gap-6">
+          <div className="p-4 sm:p-6 overflow-y-auto flex-1 min-h-0 flex flex-col gap-5 sm:gap-6">
             {/* Quantity Stepper */}
             <div className="flex items-center justify-between p-3.5 rounded-xl border border-slate-200 bg-slate-50">
               <div>

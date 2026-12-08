@@ -18,7 +18,6 @@ import { useNow } from './hooks/useNow';
 import { Navigation } from './components/Navigation';
 import { RegisterView } from './components/RegisterView';
 import { OrdersView } from './components/OrdersView';
-import { KitchenView } from './components/kitchen/KitchenView';
 import { TablesView } from './components/TablesView';
 import { ReservationsView } from './components/reservations/ReservationsView';
 import { MenuView } from './components/MenuView';
@@ -41,8 +40,7 @@ const ReportsView = lazy(() =>
 
 const NAV_TITLES: Record<ActiveNav, string> = {
   register: 'Kasir',
-  orders: 'Pesanan',
-  kitchen: 'Tampilan Bar & Dapur',
+  orders: 'Orders',
   tables: 'Meja',
   reservations: 'Reservasi',
   menu: 'Menu',
@@ -63,7 +61,8 @@ function parseHashRoute(): Route {
   }
   const clean = raw.replace(/^#\/?/, '');
   const [pathPart, queryPart] = clean.split('?');
-  const seg = pathPart.split('/')[0] as ActiveNav;
+  const rawSeg = pathPart.split('/')[0];
+  const seg = (rawSeg === 'kitchen' ? 'orders' : rawSeg) as ActiveNav;
   if (VALID_NAVS.has(seg)) {
     const params = new URLSearchParams(queryPart || '');
     return {
@@ -206,15 +205,23 @@ export function App() {
     setCurrentRegisterOrderId(saved.id);
   };
 
-  const handleHoldOrder = (order: Order) => {
-    saveOrder(order);
-    showToast(`Pesanan ${order.orderNumber} disimpan sebagai draf`, 'info');
+  const handleNewDraft = () => {
     const newDraft = createDraftOrder('dine_in', null, 2);
     setCurrentOrder(newDraft);
     setCurrentRegisterOrderId(newDraft.id);
   };
 
-  const handleSendOrder = (order: Order, newlySentLines: OrderLine[]): boolean => {
+  const handleHoldOrder = (order: Order) => {
+    saveOrder(order);
+    showToast(`Pesanan ${order.orderNumber} disimpan sebagai draf`, 'info');
+    handleNewDraft();
+  };
+
+  const handleSendOrder = (
+    order: Order,
+    newlySentLines: OrderLine[],
+    options?: { keepCurrentOrder?: boolean }
+  ): boolean => {
     const check = canSend(
       newlySentLines.map((l) => ({ ...l, sent: false })),
       menuItems
@@ -228,8 +235,12 @@ export function App() {
     }
 
     const saved = saveOrder(order);
-    setCurrentOrder(saved);
-    setCurrentRegisterOrderId(saved.id);
+    if (options?.keepCurrentOrder) {
+      setCurrentOrder(saved);
+      setCurrentRegisterOrderId(saved.id);
+    } else {
+      handleNewDraft();
+    }
 
     if (order.type === 'dine_in' && order.tableNumber !== null) {
       const table = tables.find((t) => t.number === order.tableNumber);
@@ -407,13 +418,30 @@ export function App() {
   };
 
   const handleBumpLines = (orderId: string, lineIds: string[]) => {
-    const readyOrder = bumpLines(orderId, lineIds);
-    if (readyOrder) {
+    const completedOrder = bumpLines(orderId, lineIds);
+    if (completedOrder) {
       const target =
-        readyOrder.type === 'dine_in' && readyOrder.tableNumber !== null
-          ? `M${readyOrder.tableNumber}`
+        completedOrder.type === 'dine_in' && completedOrder.tableNumber !== null
+          ? `M${completedOrder.tableNumber}`
           : 'Bawa Pulang';
-      showToast(`${readyOrder.orderNumber} · ${target} siap disajikan.`, 'success');
+
+      if (completedOrder.serviceStatus === 'closed') {
+        if (completedOrder.type === 'dine_in' && completedOrder.tableNumber !== null) {
+          const table = tables.find((t) => t.number === completedOrder.tableNumber);
+          if (table && table.currentOrderId === completedOrder.id) {
+            saveTable({
+              ...table,
+              status: 'needs_cleaning',
+              currentOrderId: null,
+              currentGuestCount: null,
+              seatedAt: null,
+            });
+          }
+        }
+        showToast(`${completedOrder.orderNumber} · ${target} selesai & ditutup.`, 'success');
+      } else {
+        showToast(`${completedOrder.orderNumber} · ${target} siap disajikan.`, 'success');
+      }
     }
   };
 
@@ -503,6 +531,7 @@ export function App() {
               onHoldOrder={handleHoldOrder}
               onSendOrder={handleSendOrder}
               onCloseOrder={handleCloseOrder}
+              onNewDraft={handleNewDraft}
               onOpenReceipt={(ord) => setReceiptOrder(ord)}
               onShowToast={showToast}
             />
@@ -511,27 +540,19 @@ export function App() {
           {route.nav === 'orders' && (
             <OrdersView
               orders={orders}
+              menuItems={menuItems}
+              modifierGroups={modifierGroups}
               operators={operators}
               settings={settings}
               activeOperator={activeOperator}
               currentShift={currentShift}
               onSelectOrderForRegister={handleSelectOrderForRegister}
               onUpdateOrder={(ord) => saveOrder(ord)}
-              onOpenReceipt={(ord) => setReceiptOrder(ord)}
-              onShowToast={showToast}
-            />
-          )}
-
-          {route.nav === 'kitchen' && (
-            <KitchenView
-              orders={orders}
-              menuItems={menuItems}
-              modifierGroups={modifierGroups}
-              settings={settings}
               onBumpLines={handleBumpLines}
               onUnbumpLines={unbumpLines}
-              onShowToast={showToast}
+              onOpenReceipt={(ord) => setReceiptOrder(ord)}
               onNavigateRegister={() => navigateTo('register')}
+              onShowToast={showToast}
             />
           )}
 
@@ -672,6 +693,7 @@ export function App() {
         order={receiptOrder}
         settings={settings}
         onClose={() => setReceiptOrder(null)}
+        onShowToast={showToast}
       />
 
       <Toast toasts={toasts} onDismiss={removeToast} />

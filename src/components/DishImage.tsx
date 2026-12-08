@@ -68,7 +68,7 @@ export function DishImage({
         aria-label={`${item.name}, tanpa foto`}
         className={`bg-slate-100 flex items-center justify-center overflow-hidden select-none ${rounded} ${className}`}
       >
-        <span className="font-serif font-semibold text-base leading-none text-slate-700">
+        <span className="font-display font-bold text-base leading-none text-slate-700">
           {getInitials(item.name)}
         </span>
       </div>
@@ -82,7 +82,7 @@ export function DishImage({
       className={`bg-slate-100 flex flex-col items-center justify-center text-center p-3 overflow-hidden select-none ${rounded} ${className}`}
     >
       <span className="w-6 h-[2px] bg-slate-900 shrink-0 rounded-full" />
-      <span className="mt-2 font-serif font-semibold italic text-[17px] leading-[21px] text-slate-900 line-clamp-3">
+      <span className="mt-2 font-display font-semibold text-[16px] leading-[20px] text-slate-900 line-clamp-3">
         {item.name}
       </span>
       <span className="mt-1.5 font-sans font-semibold text-[10px] leading-none tracking-[0.1em] uppercase text-slate-500">

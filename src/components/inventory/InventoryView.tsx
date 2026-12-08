@@ -139,14 +139,14 @@ export function InventoryView({
   return (
     <AnimatedPage className="flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto">
       {/* Header */}
-      <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
+      <div className="pb-3 lg:pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div className="hidden lg:block">
           <h1
             id="view-title"
             tabIndex={-1}
             className="text-xl sm:text-2xl font-bold tracking-tight leading-tight text-slate-900 focus:outline-none"
           >
-            Inventori & Stok
+            Inventori &amp; Stok
           </h1>
           <p className="mt-0.5 text-[13px] text-slate-500">
             Stok porsi yang tersedia untuk menu terlacak. Mengirim pesanan otomatis mengurangi stok dan menandai habis saat nol.

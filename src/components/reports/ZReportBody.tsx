@@ -14,10 +14,10 @@ export function ZReportBody({ data, settings, compact = false }: ZReportBodyProp
   const nowStr = `${formatMonthDay(new Date())}, ${formatClock(new Date())}`;
 
   return (
-    <div className="print-root bg-white p-5 font-sans tabular-nums text-[13px] text-slate-900 space-y-3">
+    <div className="print-root bg-white p-5 font-mono tabular-nums text-[12.5px] text-slate-900 space-y-3">
       {/* 1. Header */}
       <div className="text-center space-y-0.5 pb-3 border-b border-dashed border-slate-300">
-        <div className="font-serif font-bold text-lg text-slate-900">
+        <div className="font-display font-bold text-lg text-slate-900">
           {settings.name}
         </div>
         <div className="text-xs text-slate-500">{settings.address}</div>
@@ -100,12 +100,6 @@ export function ZReportBody({ data, settings, compact = false }: ZReportBodyProp
           <span className="text-slate-500">Kartu / QRIS (demo): {r.cardPaymentsCount}</span>
           <span>{formatCents(r.cardPaymentsCents)}</span>
         </div>
-        {r.cardTipsCents > 0 && (
-          <div className="flex justify-between">
-            <span className="text-slate-500">Tip kartu</span>
-            <span>{formatCents(r.cardTipsCents)}</span>
-          </div>
-        )}
         <div className="flex justify-between">
           <span className="text-slate-500">Tunai: {r.cashPaymentsCount}</span>
           <span>{formatCents(r.cashPaymentsCents)}</span>

@@ -194,7 +194,7 @@ export function DiscountSheet({
         maxWidthClass="max-w-[480px]"
       >
         <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
-          <h2 id="discount-sheet-title" className="font-serif font-semibold text-lg text-slate-900">
+          <h2 id="discount-sheet-title" className="font-display font-bold text-lg text-slate-900">
             Diskon & Kupon
           </h2>
           <Button

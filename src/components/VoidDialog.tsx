@@ -59,7 +59,7 @@ export function VoidDialog({ isOpen, line, onClose, onConfirmVoid }: VoidDialogP
             </Button>
           </div>
 
-          <div className="p-5 flex flex-col gap-4 overflow-y-auto">
+          <div className="p-5 flex-1 min-h-0 flex flex-col gap-4 overflow-y-auto">
             <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-[13px] text-rose-700">
               <p className="font-semibold">
                 Item ini sudah dikirim ke bar/dapur.

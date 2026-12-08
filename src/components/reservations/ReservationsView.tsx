@@ -407,14 +407,14 @@ export function ReservationsView({
   return (
     <div className="flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto">
       {/* Header */}
-      <div className="pb-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
-        <div>
+      <div className="pb-3 lg:pb-4 border-b border-slate-200 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+        <div className="hidden lg:block">
           <h1
             id="view-title"
             tabIndex={-1}
-            className="font-serif font-semibold text-[24px] leading-tight text-slate-900 focus:outline-none"
+            className="font-display font-bold text-[24px] leading-tight text-slate-900 focus:outline-none"
           >
-            Reservasi & Antrean
+            Reservasi &amp; Antrean
           </h1>
           <p className="mt-1 text-[13px] text-slate-500">
             Jadwal reservasi meja dan daftar tunggu tamu untuk area indoor maupun teras.
@@ -777,7 +777,7 @@ export function ReservationsView({
           <>
             <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-3">
               <div>
-                <h2 id="res-drawer-title" className="font-serif font-semibold text-[24px] text-slate-900">
+                <h2 id="res-drawer-title" className="font-display font-bold text-[24px] text-slate-900">
                   {drawerRes.guestName}
                 </h2>
                 <div className="mt-1.5">

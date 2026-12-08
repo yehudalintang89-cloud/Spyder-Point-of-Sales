@@ -33,16 +33,16 @@ export function Sheet({
     if (!open) return;
     previousFocusRef.current = document.activeElement as HTMLElement | null;
 
-    const timer = window.setTimeout(() => {
+    const rafId = window.requestAnimationFrame(() => {
       const el = containerRef.current;
       if (!el) return;
       const focusables = el.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR);
       if (focusables.length > 0) {
-        focusables[0].focus();
+        focusables[0].focus({ preventScroll: true });
       } else {
-        el.focus();
+        el.focus({ preventScroll: true });
       }
-    }, 15);
+    });
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && dismissible) {
@@ -53,10 +53,16 @@ export function Sheet({
 
     document.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.clearTimeout(timer);
+      window.cancelAnimationFrame(rafId);
       document.removeEventListener('keydown', handleKeyDown);
-      if (previousFocusRef.current && typeof previousFocusRef.current.focus === 'function') {
-        previousFocusRef.current.focus();
+      const prev = previousFocusRef.current;
+      const activeEl = document.activeElement;
+      const shouldRestore =
+        !activeEl ||
+        activeEl === document.body ||
+        containerRef.current?.contains(activeEl);
+      if (shouldRestore && prev && prev.isConnected && typeof prev.focus === 'function') {
+        prev.focus({ preventScroll: true });
       }
     };
   }, [open, dismissible, onClose]);
@@ -89,9 +95,9 @@ export function Sheet({
           <motion.div
             initial={shouldReduceMotion ? { opacity: 1 } : { opacity: 0 }}
             animate={{ opacity: 1 }}
-            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0 }}
-            transition={{ duration: 0.18 }}
-            className="fixed inset-0 bg-slate-950/40 backdrop-blur-[2px]"
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.12 }}
+            className="fixed inset-0 bg-slate-950/45"
             onClick={() => dismissible && onClose()}
             aria-hidden="true"
           />
@@ -102,12 +108,21 @@ export function Sheet({
             aria-labelledby={titleId}
             tabIndex={-1}
             initial={shouldReduceMotion ? false : sideMotion.initial}
-            animate={sideMotion.animate}
-            exit={shouldReduceMotion ? undefined : sideMotion.exit}
-            transition={
+            animate={
               shouldReduceMotion
-                ? { duration: 0 }
-                : { type: 'spring', stiffness: 360, damping: 34, mass: 0.85 }
+                ? sideMotion.animate
+                : {
+                    ...sideMotion.animate,
+                    transition: { duration: 0.18, ease: [0.22, 1, 0.36, 1] as const },
+                  }
+            }
+            exit={
+              shouldReduceMotion
+                ? undefined
+                : {
+                    ...sideMotion.exit,
+                    transition: { duration: 0.12, ease: 'easeIn' as const },
+                  }
             }
             className={cn(
               'relative z-10 bg-white border-slate-200 shadow-2xl flex flex-col overflow-hidden focus:outline-none',

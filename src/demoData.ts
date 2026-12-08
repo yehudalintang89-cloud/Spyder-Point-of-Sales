@@ -63,7 +63,7 @@ export const initialSettings: RestaurantSettings = {
   kdsWarnMinutes: 8,
   kdsLateMinutes: 15,
   kdsEnabled: true,
-  registerTileStyle: 'photo',
+  registerTileStyle: 'scroll_spy',
   compReasons: [
     'Salah racik / order',
     'Pesanan terlalu lama',

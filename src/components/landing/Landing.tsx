@@ -58,8 +58,7 @@ const INDEX_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { nav: 'register', label: 'Kasir', desc: 'Kartu foto menu, varian, tahan pesanan, dan bayar terpisah.', icon: SquareAsterisk },
-  { nav: 'orders', label: 'Pesanan', desc: 'Semua transaksi, linimasa pesanan, pengembalian dana, dan struk.', icon: ReceiptText },
-  { nav: 'kitchen', label: 'Layar Dapur', desc: 'Tiket per stasiun, pengatur waktu, selesai, panggil ulang, rekap.', icon: ChefHat },
+  { nav: 'orders', label: 'Orders', desc: 'Pesanan aktif & layar dapur, saved / open bill, riwayat, refund, dan struk.', icon: ReceiptText },
   { nav: 'tables', label: 'Meja', desc: 'Denah meja, dudukkan tamu, pindah meja, dan bersihkan.', icon: Grid2x2 },
   { nav: 'reservations', label: 'Reservasi', desc: 'Linimasa harian dan daftar tunggu dengan estimasi waktu.', icon: CalendarClock },
   { nav: 'menu', label: 'Menu', desc: 'Daftar sajian, harga Rupiah, varian rasa, foto, dan status habis.', icon: UtensilsCrossed },
@@ -113,7 +112,7 @@ function LandingPhoto({
           aria-label={alt}
           className="w-full h-full flex items-center justify-center p-6 text-center"
         >
-          <span className="font-serif italic text-[16px] text-slate-500">{alt}</span>
+          <span className="font-sans text-[15px] text-slate-500">{alt}</span>
         </div>
       )}
     </div>
@@ -472,7 +471,7 @@ export function Landing({
   const sectionPad = 'py-12 md:py-16 lg:py-[72px] xl:py-24 px-5 md:px-6 lg:px-8 xl:px-10';
   const containerCls = 'max-w-[1200px] mx-auto';
   const h2Cls =
-    'font-serif font-semibold text-[28px] leading-[32px] md:text-[32px] md:leading-[36px] lg:text-[40px] lg:leading-[44px] tracking-[-0.015em] text-slate-900';
+    'font-display font-bold text-[28px] leading-[32px] md:text-[32px] md:leading-[36px] lg:text-[40px] lg:leading-[44px] tracking-[-0.02em] text-slate-900';
 
   const nextOrdStr = `${settings.receiptPrefix}${settings.nextReceiptNumber}`;
 
@@ -494,7 +493,7 @@ export function Landing({
         <div className="max-w-[1200px] mx-auto h-full flex items-center justify-between gap-4">
           <a
             href="#/"
-            className="inline-flex items-center gap-2 font-serif font-bold text-[22px] text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 focus-visible:ring-offset-2 rounded"
+            className="inline-flex items-center gap-2 font-display font-extrabold text-[22px] tracking-tight text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 focus-visible:ring-offset-2 rounded"
           >
             <span>Kopi Sudut</span>
           </a>
@@ -540,7 +539,7 @@ export function Landing({
               <h1
                 id="view-title"
                 tabIndex={-1}
-                className="font-serif font-semibold text-[36px] leading-[40px] md:text-[44px] md:leading-[48px] lg:text-[48px] lg:leading-[52px] xl:text-[60px] xl:leading-[62px] tracking-[-0.02em] text-slate-900 focus:outline-none"
+                className="font-display font-extrabold text-[36px] leading-[40px] md:text-[44px] md:leading-[48px] lg:text-[48px] lg:leading-[52px] xl:text-[58px] xl:leading-[62px] tracking-[-0.025em] text-slate-900 focus:outline-none"
               >
                 <span className="block">Catat cepat.</span>
                 <span className="block">Sajikan hangat.</span>
@@ -706,7 +705,7 @@ export function Landing({
                   <div className="font-sans font-semibold text-[13px] text-slate-500 tabular-nums">
                     {step.num}
                   </div>
-                  <h3 className="mt-1 font-serif font-semibold text-[22px] text-slate-900">
+                  <h3 className="mt-1 font-display font-bold text-[21px] text-slate-900">
                     {step.label}
                   </h3>
                   <p className="mt-1.5 text-[15px] leading-[22px] text-slate-600 max-w-[34ch]">
@@ -763,7 +762,7 @@ export function Landing({
                     />
                   </div>
                   <div className="p-2.5">
-                    <div className="font-serif font-semibold text-[15px] leading-[19px] text-slate-900 line-clamp-2 min-h-[38px]">
+                    <div className="font-sans font-semibold text-[15px] leading-[19px] text-slate-900 line-clamp-2 min-h-[38px]">
                       {item.name}
                     </div>
                     <div className="mt-1.5 font-bold text-[15px] text-slate-900 tabular-nums">
@@ -809,10 +808,10 @@ export function Landing({
 
               <Button
                 variant="outline"
-                onClick={() => onNavigate('kitchen')}
+                onClick={() => onNavigate('orders')}
                 className="mt-6"
               >
-                Buka Layar Dapur
+                Buka Orders &amp; Dapur
               </Button>
             </div>
 

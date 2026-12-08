@@ -282,8 +282,8 @@ export function ReportsView({
   return (
     <AnimatedPage className="flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto">
       {/* Header */}
-      <div className="pb-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
-        <div>
+      <div className="pb-3 lg:pb-4 border-b border-slate-200 flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3">
+        <div className="hidden lg:block">
           <h1
             id="view-title"
             tabIndex={-1}
@@ -493,14 +493,6 @@ export function ReportsView({
                     <td className="py-1.5 text-right font-semibold text-slate-900">{formatCents(current.cashPaymentsCents)}</td>
                     <td className="py-1.5 text-right text-slate-600">{cashPct}%</td>
                   </tr>
-                  {current.cardTipsCents > 0 && (
-                    <tr>
-                      <td className="py-1.5 font-medium text-slate-500">Tip (kartu)</td>
-                      <td className="py-1.5 text-right">—</td>
-                      <td className="py-1.5 text-right font-semibold">{formatCents(current.cardTipsCents)}</td>
-                      <td className="py-1.5 text-right">—</td>
-                    </tr>
-                  )}
                 </tbody>
               </table>
               <div className="text-[12px] text-slate-500 pt-1">

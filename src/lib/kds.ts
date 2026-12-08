@@ -2,7 +2,9 @@ import {
   MenuItem,
   Order,
   OrderLine,
+  PaymentStatus,
   RestaurantSettings,
+  ServiceStatus,
   Station,
 } from '../types';
 
@@ -13,6 +15,10 @@ export interface KdsTicket {
   orderType: 'dine_in' | 'takeaway';
   tableNumber: number | null;
   guestCount: number;
+  customerName?: string;
+  totalDueCents?: number;
+  paymentStatus?: PaymentStatus;
+  serviceStatus?: ServiceStatus;
   operatorInitials: string;
   station: Station;
   sentAt: string;
@@ -50,25 +56,28 @@ export function buildTickets(
   const kdsStatuses = new Set(['sent', 'preparing', 'ready', 'served']);
 
   for (const order of orders) {
-    if (!kdsStatuses.has(order.serviceStatus)) continue;
+    const isActiveStatus = kdsStatuses.has(order.serviceStatus);
+    const isRecallEligibleStatus = isActiveStatus || order.serviceStatus === 'closed';
+    if (!isRecallEligibleStatus) continue;
 
     const groups = new Map<string, OrderLine[]>();
     for (const line of order.lines) {
       if (!line.sent || !line.sentAt) continue;
-      const station = line.station || menuMap?.get(line.menuItemId)?.station || 'grill';
-      const key = `${station}|${line.sentAt}`;
+      const key = line.sentAt;
       const list = groups.get(key) || [];
       list.push(line);
       groups.set(key, list);
     }
 
-    for (const [key, lines] of groups.entries()) {
-      const [stationStr, sentAt] = key.split('|');
-      const station = stationStr as Station;
+    for (const [sentAt, lines] of groups.entries()) {
       const nonVoided = lines.filter((l) => !l.voided);
       if (nonVoided.length === 0) continue;
 
-      const isActive = nonVoided.some((l) => l.bumpedAt === null);
+      const firstLine = nonVoided[0];
+      const station: Station =
+        firstLine.station || menuMap?.get(firstLine.menuItemId)?.station || 'bar';
+
+      const isActive = isActiveStatus && nonVoided.some((l) => l.bumpedAt === null);
       let latestBumpedAt: string | null = null;
       for (const l of nonVoided) {
         if (l.bumpedAt && (!latestBumpedAt || l.bumpedAt > latestBumpedAt)) {
@@ -77,12 +86,16 @@ export function buildTickets(
       }
 
       const ticket: KdsTicket = {
-        id: `${order.id}|${station}|${sentAt}`,
+        id: `${order.id}|${sentAt}`,
         orderId: order.id,
         orderNumber: order.orderNumber,
         orderType: order.type,
         tableNumber: order.tableNumber,
         guestCount: order.guestCount,
+        customerName: order.customerName,
+        totalDueCents: order.totalDueCents,
+        paymentStatus: order.paymentStatus,
+        serviceStatus: order.serviceStatus,
         operatorInitials: initialsOf(order.operatorName),
         station,
         sentAt,
@@ -138,7 +151,7 @@ export function allDayCounts(
         .filter((m) => !modifierGroupsMap || (modifierGroupsMap.get(m.groupId)?.minRequired ?? 0) > 0)
         .map((m) => m.optionName);
       const label = reqMods.length > 0 ? `${line.nameSnapshot} · ${reqMods.join(', ')}` : line.nameSnapshot;
-      const key = `${line.menuItemId}|${ticket.station}|${reqMods.join('|')}`;
+      const key = `${line.menuItemId}|${reqMods.join('|')}`;
       const existing = map.get(key);
       if (existing) {
         existing.count += line.quantity;
@@ -146,7 +159,7 @@ export function allDayCounts(
         map.set(key, {
           key,
           name: label,
-          station: ticket.station,
+          station: line.station || ticket.station,
           count: line.quantity,
         });
       }

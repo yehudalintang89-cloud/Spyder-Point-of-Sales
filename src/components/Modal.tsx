@@ -1,5 +1,6 @@
 import React from 'react';
 import { Dialog, Sheet } from './ui';
+import { useViewportTier } from '../hooks/useViewportTier';
 
 interface ModalProps {
   open: boolean;
@@ -20,14 +21,17 @@ export function Modal({
   dismissible = true,
   children,
 }: ModalProps) {
+  const tier = useViewportTier();
+
   if (variant === 'sheet') {
     return (
       <Sheet
         open={open}
         onClose={onClose}
         titleId={titleId}
-        side="right"
+        side={tier === 'mobile' ? 'bottom' : 'right'}
         dismissible={dismissible}
+        className={tier === 'mobile' ? 'rounded-t-3xl pb-[env(safe-area-inset-bottom)]' : undefined}
       >
         {children}
       </Sheet>

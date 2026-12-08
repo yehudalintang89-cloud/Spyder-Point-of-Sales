@@ -49,8 +49,8 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(
         ref={ref}
         type={type}
         disabled={disabled}
-        whileTap={disabled || shouldReduceMotion ? undefined : { scale: 0.97 }}
-        transition={{ type: 'spring', stiffness: 500, damping: 30, mass: 0.6 }}
+        whileTap={disabled || shouldReduceMotion ? undefined : { scale: 0.98 }}
+        transition={{ duration: 0.06 }}
         className={cn(
           'inline-flex items-center justify-center gap-2 font-semibold whitespace-nowrap transition-colors select-none cursor-pointer',
           'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 focus-visible:ring-offset-1',

@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
   MenuItem,
@@ -34,6 +34,7 @@ import { DiscountSheet } from './discounts/DiscountSheet';
 import { ModifierDialog } from './ModifierDialog';
 import { VoidDialog } from './VoidDialog';
 import { PaymentDialog } from './PaymentDialog';
+import { PaymentCompletionDialog, PaymentCompletionData } from './PaymentCompletionDialog';
 import {
   AnimatedTabs,
   Badge,
@@ -49,6 +50,7 @@ import {
   CheckCircle,
   LayoutGrid,
   MoreHorizontal,
+  PanelLeft,
   PauseCircle,
   Printer,
   Rows3,
@@ -60,6 +62,9 @@ import {
   Users as GuestsIcon,
   X,
 } from 'lucide-react';
+
+const SIDE_CATEGORY_MEDIA_QUERY =
+  '(min-width: 1024px), (min-width: 768px) and (min-height: 500px) and (orientation: landscape), (max-width: 767px) and (orientation: portrait)';
 
 interface RegisterViewProps {
   currentOrder: Order;
@@ -76,8 +81,13 @@ interface RegisterViewProps {
   onSaveSettings: (s: RestaurantSettings) => void;
   onUpdateOrder: (updated: Order) => void;
   onHoldOrder: (order: Order) => void;
-  onSendOrder: (order: Order, newlySentLines: OrderLine[]) => boolean;
+  onSendOrder: (
+    order: Order,
+    newlySentLines: OrderLine[],
+    options?: { keepCurrentOrder?: boolean }
+  ) => boolean;
   onCloseOrder: (order: Order) => void;
+  onNewDraft: () => void;
   onOpenReceipt: (order: Order) => void;
   onShowToast: (msg: string, type?: 'success' | 'warning' | 'error' | 'info') => void;
 }
@@ -99,6 +109,7 @@ export function RegisterView({
   onHoldOrder,
   onSendOrder,
   onCloseOrder,
+  onNewDraft,
   onOpenReceipt,
   onShowToast,
 }: RegisterViewProps) {
@@ -114,6 +125,7 @@ export function RegisterView({
   const [editingLine, setEditingLine] = useState<OrderLine | null>(null);
   const [voidingLine, setVoidingLine] = useState<OrderLine | null>(null);
   const [isPaymentOpen, setIsPaymentOpen] = useState(false);
+  const [completionData, setCompletionData] = useState<PaymentCompletionData | null>(null);
   const [isCustomerPickerOpen, setIsCustomerPickerOpen] = useState(false);
   const [customerSearch, setCustomerSearch] = useState('');
   const [isDiscountSheetOpen, setIsDiscountSheetOpen] = useState(false);
@@ -162,6 +174,36 @@ export function RegisterView({
     () => menuItems.filter((m) => !m.archived && stockStatus(m) === 'low'),
     [menuItems]
   );
+
+  const [isSideCategoryLayout, setIsSideCategoryLayout] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia(SIDE_CATEGORY_MEDIA_QUERY).matches;
+  });
+  const [rawActiveSpyCategoryId, setRawActiveSpyCategoryId] = useState<string>('');
+
+  const spyScrollRef = useRef<HTMLDivElement | null>(null);
+  const stickyTabsRef = useRef<HTMLElement | null>(null);
+  const sectionRefs = useRef<Record<string, HTMLElement | null>>({});
+  const navButtonRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const suppressSpyUntilRef = useRef<number>(0);
+  const spyRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia(SIDE_CATEGORY_MEDIA_QUERY);
+    const update = () => setIsSideCategoryLayout(mq.matches);
+    update();
+    mq.addEventListener('change', update);
+    return () => mq.removeEventListener('change', update);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (spyRafRef.current !== null) {
+        cancelAnimationFrame(spyRafRef.current);
+      }
+    };
+  }, []);
 
   const filteredItems = useMemo(() => {
     return menuItems.filter((item) => {
@@ -550,9 +592,9 @@ export function RegisterView({
     }
   };
 
-  const handleSendToKitchen = () => {
+  const handleSendOpenBill = () => {
     if (unsentCount === 0) {
-      onShowToast('Semua item pada pesanan ini sudah dikirim ke dapur/bar.', 'info');
+      onShowToast('Semua item Open Bill sudah dikirim ke antrean.', 'info');
       return;
     }
     const stockCheck = canSend(unsentLines, menuItems);
@@ -581,7 +623,7 @@ export function RegisterView({
           ...currentOrder.timeline,
           {
             timestamp: nowIso,
-            description: `Mengirim ${unsentCount} item ke dapur/bar`,
+            description: `Mengirim ${unsentCount} item sebagai Open Bill (bayar nanti)`,
             operatorName: activeOperator.name,
           },
         ],
@@ -593,7 +635,10 @@ export function RegisterView({
 
     const sentOk = onSendOrder(updatedOrder, newlySentLines);
     if (sentOk) {
-      onShowToast(`${unsentCount} item dikirim ke dapur/bar`, 'success');
+      onShowToast(
+        `Open Bill ${currentOrder.orderNumber} (${unsentCount} item) dikirim ke antrean`,
+        'success'
+      );
     }
   };
 
@@ -607,7 +652,7 @@ export function RegisterView({
       )
       .join(', ');
 
-    // Any unsent lines are marked sent so stock is deducted and orders are committed
+    // Any unsent lines are marked sent so stock is deducted and items enter preparation
     const newlySentLines = currentOrder.lines.filter((l) => !l.sent && !l.voided);
     const nextLines = currentOrder.lines.map((l) =>
       !l.sent && !l.voided ? { ...l, sent: true, sentAt: nowIso } : l
@@ -642,18 +687,59 @@ export function RegisterView({
     const isPaidInFull = recalculatedOrder.amountPaidCents >= recalculatedOrder.totalDueCents;
 
     if (newlySentLines.length > 0) {
-      onSendOrder(recalculatedOrder, newlySentLines);
+      onSendOrder(recalculatedOrder, newlySentLines, { keepCurrentOrder: true });
     }
 
     setIsPaymentOpen(false);
     setIsMobileCartOpen(false);
-    onOpenReceipt(recalculatedOrder);
+
+    const hasPendingPrepItems =
+      settings.kdsEnabled &&
+      recalculatedOrder.lines.some((l) => !l.voided && l.sent && l.bumpedAt === null);
 
     if (isPaidInFull) {
-      onCloseOrder(recalculatedOrder);
+      if (hasPendingPrepItems) {
+        // Pay-first default: paid order enters Active Order queue to be prepared, and register resets for next customer
+        const queuedPaidOrder: Order = {
+          ...recalculatedOrder,
+          serviceStatus:
+            recalculatedOrder.serviceStatus === 'draft'
+              ? 'sent'
+              : recalculatedOrder.serviceStatus,
+          closedAt: null,
+        };
+        onUpdateOrder(queuedPaidOrder);
+        onNewDraft();
+        onShowToast(
+          `Pembayaran ${queuedPaidOrder.orderNumber} lunas · Masuk antrean aktif`,
+          'success'
+        );
+        setCompletionData({
+          order: queuedPaidOrder,
+          recordedPayments: newPayments,
+          isPaidInFull: true,
+        });
+      } else {
+        // Open Bill already prepared (or KDS disabled): close order cleanly
+        const closedSnapshot: Order = {
+          ...recalculatedOrder,
+          serviceStatus: 'closed',
+          closedAt: nowIso,
+        };
+        onCloseOrder(closedSnapshot);
+        setCompletionData({
+          order: closedSnapshot,
+          recordedPayments: newPayments,
+          isPaidInFull: true,
+        });
+      }
     } else {
       recalcAndUpdate(recalculatedOrder);
-      onShowToast('Pembayaran dicatat. Masih ada sisa tagihan.', 'info');
+      setCompletionData({
+        order: recalculatedOrder,
+        recordedPayments: newPayments,
+        isPaidInFull: false,
+      });
     }
   };
 
@@ -669,7 +755,8 @@ export function RegisterView({
     });
   };
 
-  const tileStyle = settings.registerTileStyle ?? 'photo';
+  const tileStyle = settings.registerTileStyle ?? 'scroll_spy';
+  const isScrollSpyMode = tileStyle === 'scroll_spy';
   const filteredCustomers = useMemo(() => {
     const q = customerSearch.trim().toLowerCase();
     return customers.filter(
@@ -685,9 +772,275 @@ export function RegisterView({
     [categories]
   );
 
-  const orderTicketContent = (
-    <>
-      {/* Ticket Header */}
+  const categorizedSections = useMemo(() => {
+    const q = searchQuery.toLowerCase().trim();
+    const matchingItems = menuItems.filter((item) => {
+      if (item.archived) return false;
+      if (!q) return true;
+      return (
+        item.name.toLowerCase().includes(q) ||
+        item.code.toLowerCase().includes(q) ||
+        item.description.toLowerCase().includes(q)
+      );
+    });
+
+    const visibleCategoryIds = new Set(visibleCategories.map((c) => c.id));
+    const sections = visibleCategories
+      .map((category) => ({
+        category,
+        items: matchingItems.filter((item) => item.category === category.id),
+      }))
+      .filter((section) => section.items.length > 0);
+
+    const otherItems = matchingItems.filter(
+      (item) => !visibleCategoryIds.has(item.category)
+    );
+    if (otherItems.length > 0) {
+      sections.push({
+        category: {
+          id: 'other',
+          name: 'Lainnya',
+          sortOrder: 999,
+          visible: true,
+        },
+        items: otherItems,
+      });
+    }
+
+    return sections;
+  }, [menuItems, visibleCategories, searchQuery]);
+
+  const activeSpyCategoryId = useMemo(() => {
+    if (
+      rawActiveSpyCategoryId &&
+      categorizedSections.some((s) => s.category.id === rawActiveSpyCategoryId)
+    ) {
+      return rawActiveSpyCategoryId;
+    }
+    return categorizedSections[0]?.category.id ?? '';
+  }, [rawActiveSpyCategoryId, categorizedSections]);
+
+  useEffect(() => {
+    if (!isScrollSpyMode || !activeSpyCategoryId) return;
+    const btn = navButtonRefs.current[activeSpyCategoryId];
+    if (!btn) return;
+    btn.scrollIntoView({
+      behavior: shouldReduceMotion ? 'auto' : 'smooth',
+      block: 'nearest',
+      inline: 'center',
+    });
+  }, [activeSpyCategoryId, isScrollSpyMode, isSideCategoryLayout, shouldReduceMotion]);
+
+  useEffect(() => {
+    if (!isScrollSpyMode) return;
+    spyScrollRef.current?.scrollTo({ top: 0 });
+  }, [searchQuery, isScrollSpyMode]);
+
+  const handleSpyScroll = () => {
+    if (!isScrollSpyMode) return;
+    if (Date.now() < suppressSpyUntilRef.current) return;
+    if (spyRafRef.current !== null) return;
+
+    spyRafRef.current = requestAnimationFrame(() => {
+      spyRafRef.current = null;
+      const container = spyScrollRef.current;
+      if (!container || categorizedSections.length === 0) return;
+
+      const isAtBottom =
+        container.scrollTop + container.clientHeight >= container.scrollHeight - 12;
+      if (isAtBottom) {
+        const lastId = categorizedSections[categorizedSections.length - 1].category.id;
+        setRawActiveSpyCategoryId((prev) => (prev === lastId ? prev : lastId));
+        return;
+      }
+
+      const containerTop = container.getBoundingClientRect().top;
+      const stickyOffset =
+        !isSideCategoryLayout && stickyTabsRef.current
+          ? stickyTabsRef.current.offsetHeight
+          : 0;
+      const triggerLine = stickyOffset + 24;
+
+      let nextActiveId = categorizedSections[0].category.id;
+      for (const section of categorizedSections) {
+        const el = sectionRefs.current[section.category.id];
+        if (!el) continue;
+        const relativeTop = el.getBoundingClientRect().top - containerTop;
+        if (relativeTop <= triggerLine) {
+          nextActiveId = section.category.id;
+        } else {
+          break;
+        }
+      }
+
+      setRawActiveSpyCategoryId((prev) => (prev === nextActiveId ? prev : nextActiveId));
+    });
+  };
+
+  const scrollToCategory = (categoryId: string) => {
+    setRawActiveSpyCategoryId(categoryId);
+    const container = spyScrollRef.current;
+    const targetSection = sectionRefs.current[categoryId];
+    if (!container || !targetSection) return;
+
+    suppressSpyUntilRef.current = Date.now() + 500;
+    const stickyOffset =
+      !isSideCategoryLayout && stickyTabsRef.current
+        ? stickyTabsRef.current.offsetHeight + 8
+        : 4;
+    const targetTop = Math.max(
+      0,
+      container.scrollTop +
+        (targetSection.getBoundingClientRect().top - container.getBoundingClientRect().top) -
+        stickyOffset
+    );
+    container.scrollTo({
+      top: targetTop,
+      behavior: shouldReduceMotion ? 'auto' : 'smooth',
+    });
+  };
+
+  const renderMenuTile = (item: MenuItem, isPriorityImage: boolean) => {
+    const st = stockStatus(item);
+    const isUnavailable = !item.available || st === 'out';
+    const hhRule = scheduledRuleForItem(discountRules, item, now);
+    const hasMods = item.modifierGroupIds.length > 0;
+
+    let badgeNode: React.ReactNode = null;
+    let badgeAria = '';
+    if (isUnavailable) {
+      badgeNode = (
+        <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
+          Habis
+        </Badge>
+      );
+      badgeAria = ', Habis';
+    } else if (st === 'low') {
+      badgeNode = (
+        <Badge variant="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
+          {item.stockOnHand} sisa
+        </Badge>
+      );
+      badgeAria = `, ${item.stockOnHand} tersisa`;
+    } else if (hhRule) {
+      badgeNode = (
+        <Badge variant="success" className="px-1.5 py-0 text-[10px] tabular-nums">
+          {scheduledRuleBadgeText(hhRule)}
+        </Badge>
+      );
+      badgeAria = ', harga Jam Ngopi';
+    } else if (hasMods) {
+      badgeNode = (
+        <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+          Opsi
+        </Badge>
+      );
+    }
+
+    const ariaName = `${item.name}, ${formatCents(item.priceCents)}${badgeAria}`;
+
+    if (tileStyle === 'compact') {
+      return (
+        <motion.button
+          key={item.id}
+          type="button"
+          disabled={isUnavailable}
+          aria-disabled={isUnavailable}
+          aria-label={ariaName}
+          onClick={() => handleItemTileClick(item)}
+          whileHover={
+            isUnavailable || shouldReduceMotion
+              ? undefined
+              : { y: -1, transition: { duration: 0.1 } }
+          }
+          whileTap={
+            isUnavailable || shouldReduceMotion
+              ? undefined
+              : { scale: 0.98, transition: { duration: 0.06 } }
+          }
+          className={cn(
+            'h-[108px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors shadow-2xs',
+            'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
+            isUnavailable
+              ? 'bg-slate-100 border-slate-200 cursor-not-allowed opacity-70'
+              : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-md cursor-pointer'
+          )}
+        >
+          <div>
+            <span className="font-sans font-semibold text-[15px] leading-snug text-slate-900 line-clamp-2 block">
+              {item.name}
+            </span>
+            <span className="font-mono text-[11px] text-slate-500 block mt-0.5">
+              {item.code}
+            </span>
+          </div>
+          <div className="flex items-center justify-between w-full gap-1">
+            <span className="font-bold text-[14px] text-slate-900 tabular-nums">
+              {formatCents(item.priceCents)}
+            </span>
+            {badgeNode}
+          </div>
+        </motion.button>
+      );
+    }
+
+    return (
+      <motion.button
+        key={item.id}
+        type="button"
+        disabled={isUnavailable}
+        aria-disabled={isUnavailable}
+        aria-label={ariaName}
+        onClick={() => handleItemTileClick(item)}
+        whileHover={
+          isUnavailable || shouldReduceMotion
+            ? undefined
+            : { y: -1, transition: { duration: 0.1 } }
+        }
+        whileTap={
+          isUnavailable || shouldReduceMotion
+            ? undefined
+            : { scale: 0.98, transition: { duration: 0.06 } }
+        }
+        className={cn(
+          'rounded-xl border text-left flex flex-col overflow-hidden transition-colors shadow-2xs',
+          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
+          isUnavailable
+            ? 'bg-white border-slate-200 cursor-not-allowed'
+            : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-md cursor-pointer'
+        )}
+      >
+        <div
+          className={cn(
+            'w-full aspect-[3/2] bg-slate-100',
+            isUnavailable && 'opacity-45 grayscale-[60%]'
+          )}
+        >
+          <DishImage
+            item={item}
+            variant="tile"
+            priority={isPriorityImage ? 'high' : 'auto'}
+            sizes="(min-width: 1280px) 180px, (min-width: 768px) 200px, 48vw"
+            className="w-full h-full"
+          />
+        </div>
+        <div className="p-2 sm:p-3 flex-1 flex flex-col justify-between w-full">
+          <span className="font-sans font-semibold text-[13px] sm:text-[15px] leading-snug sm:leading-[19px] text-slate-900 line-clamp-2 min-h-[34px] sm:min-h-[38px] block">
+            {item.name}
+          </span>
+          <div className="mt-1.5 flex items-center justify-between w-full gap-1">
+            <span className="font-bold text-[13px] sm:text-[14px] leading-none text-slate-900 tabular-nums">
+              {formatCents(item.priceCents)}
+            </span>
+            {badgeNode}
+          </div>
+        </div>
+      </motion.button>
+    );
+  };
+
+  const renderOrderTicket = (mode: 'desktop' | 'mobile') => {
+    const ticketHeader = (
       <div className="p-3 sm:p-3.5 border-b border-slate-200 flex flex-col gap-2.5 bg-white shrink-0">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -702,20 +1055,22 @@ export function RegisterView({
           </div>
 
           <div className="flex items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                onCloseOrder(currentOrder);
-                setIsMobileCartOpen(false);
-              }}
-              title="Mulai pesanan baru"
-              className="h-8 px-2.5 text-xs text-slate-700 font-medium"
-            >
-              + Pesanan Baru
-            </Button>
+            {activeLines.length > 0 && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onNewDraft();
+                  setIsMobileCartOpen(false);
+                }}
+                title="Mulai pesanan baru"
+                className="h-8 px-2.5 text-xs text-slate-700 font-medium"
+              >
+                + Baru
+              </Button>
+            )}
             <AnimatedTabs
-              layoutId="register-order-type"
+              layoutId={`register-order-type-${mode}`}
               value={currentOrder.type}
               onChange={handleTypeChange}
               options={[
@@ -789,9 +1144,15 @@ export function RegisterView({
           </Button>
         </div>
       </div>
+    );
 
-      {/* Ticket Lines */}
-      <div className="flex-1 overflow-y-auto no-scrollbar p-3 flex flex-col gap-2 min-h-[220px]">
+    const ticketLinesSection = (
+      <div
+        className={cn(
+          'p-3 flex flex-col gap-2',
+          mode === 'desktop' ? 'flex-1 overflow-y-auto no-scrollbar min-h-[200px]' : ''
+        )}
+      >
         {currentOrder.lines.length === 0 ? (
           <div className="flex-1 flex flex-col items-center justify-center text-center p-6 text-slate-500">
             <div className="w-12 h-12 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center mb-3">
@@ -802,16 +1163,15 @@ export function RegisterView({
           </div>
         ) : (
           <AnimatePresence initial={false}>
-            {currentOrder.lines.map((line) => {
+            {currentOrder.lines.map((line, lineIdx) => {
               const item = menuItemsMap.get(line.menuItemId);
               return (
                 <motion.div
                   key={line.id}
-                  layout={!shouldReduceMotion}
-                  initial={shouldReduceMotion ? false : { opacity: 0, y: 8, scale: 0.98 }}
-                  animate={{ opacity: 1, y: 0, scale: 1 }}
-                  exit={shouldReduceMotion ? undefined : { opacity: 0, scale: 0.95 }}
-                  transition={{ duration: 0.18 }}
+                  initial={shouldReduceMotion ? false : { opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={shouldReduceMotion ? undefined : { opacity: 0 }}
+                  transition={{ duration: 0.12 }}
                   className={cn(
                     'p-3 rounded-xl border transition-colors',
                     line.voided
@@ -973,11 +1333,14 @@ export function RegisterView({
                           {openLineMenuId === line.id && (
                             <motion.div
                               role="menu"
-                              initial={shouldReduceMotion ? false : { opacity: 0, y: 6, scale: 0.96 }}
+                              initial={shouldReduceMotion ? false : { opacity: 0, y: lineIdx === 0 ? -6 : 6, scale: 0.96 }}
                               animate={{ opacity: 1, y: 0, scale: 1 }}
-                              exit={shouldReduceMotion ? undefined : { opacity: 0, y: 4, scale: 0.96 }}
+                              exit={shouldReduceMotion ? undefined : { opacity: 0, y: lineIdx === 0 ? -4 : 4, scale: 0.96 }}
                               transition={{ duration: 0.14 }}
-                              className="absolute right-0 bottom-11 z-20 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-xl"
+                              className={cn(
+                                'absolute right-0 z-20 w-44 rounded-xl border border-slate-200 bg-white py-1 shadow-xl',
+                                lineIdx === 0 ? 'top-10' : 'bottom-11'
+                              )}
                             >
                               {!line.sent && item && (
                                 <button
@@ -1052,8 +1415,10 @@ export function RegisterView({
         )}
       </div>
 
-      {/* Footer Totals & Actions */}
-      <div className="p-3 sm:p-3.5 border-t border-slate-200 bg-slate-50/80 flex flex-col gap-2.5 sm:gap-3 shrink-0">
+    );
+
+    const ticketNotesAndTotals = (
+      <div className="p-3 sm:p-3.5 border-t border-slate-200 bg-slate-50/80 flex flex-col gap-2.5 shrink-0">
         <div>
           <label className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block mb-1">
             Catatan Dapur / Bar (Alergi / Request)
@@ -1065,22 +1430,33 @@ export function RegisterView({
               onUpdateOrder({ ...currentOrder, prepNote: e.target.value })
             }
             placeholder="cth. Es batu sedikit, tanpa gula..."
-            className="h-10 text-[13px]"
+            className="h-10 text-[13px] bg-white"
           />
         </div>
 
         <Button
           variant="outline"
           onClick={() => setIsDiscountSheetOpen(true)}
-          className="w-full justify-center"
+          className="w-full justify-center bg-white"
         >
           <BadgePercent className="w-4 h-4 text-emerald-600" />
           <span>Diskon & Kupon</span>
         </Button>
 
         <OrderTotals order={currentOrder} settings={settings} showPaymentRows />
+      </div>
+    );
 
-        {settings.kdsEnabled && (
+    const ticketActionButtons = (
+      <div
+        className={cn(
+          'px-3 sm:px-3.5 pt-2.5 bg-white border-t border-slate-200 flex flex-col gap-2 shrink-0',
+          mode === 'mobile'
+            ? 'pb-[max(0.75rem,env(safe-area-inset-bottom))]'
+            : 'pb-3 sm:pb-3.5 bg-slate-50/80 border-t-0 pt-0'
+        )}
+      >
+        {!isOrderFullyPaid && (
           <div className="grid grid-cols-2 gap-2">
             <Button
               variant="outline"
@@ -1089,23 +1465,23 @@ export function RegisterView({
                 setIsMobileCartOpen(false);
               }}
               disabled={activeLines.length === 0}
-              className="h-11"
+              className="h-11 bg-white"
             >
               <PauseCircle className="w-4 h-4 text-slate-500" />
-              Tahan Draf
+              Simpan Draf
             </Button>
 
             <Button
-              variant="default"
+              variant="outline"
               onClick={() => {
-                handleSendToKitchen();
+                handleSendOpenBill();
                 setIsMobileCartOpen(false);
               }}
               disabled={unsentCount === 0}
-              className="h-11"
+              className="h-11 bg-white"
             >
-              <Send className="w-4 h-4" />
-              {unsentCount > 0 ? `Kirim (${unsentCount})` : 'Sudah Terkirim'}
+              <Send className="w-4 h-4 text-slate-700" />
+              {unsentCount > 0 ? `Open Bill (${unsentCount})` : 'Open Bill'}
             </Button>
           </div>
         )}
@@ -1146,7 +1522,7 @@ export function RegisterView({
                 className="flex-1"
               >
                 <CheckCircle className="w-5 h-5" />
-                Selesai & Pesanan Baru
+                Selesai & Baru
               </Button>
             </div>
           </div>
@@ -1178,19 +1554,36 @@ export function RegisterView({
           </Button>
         )}
       </div>
-    </>
-  );
+    );
+
+    if (mode === 'mobile') {
+      return (
+        <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+          <div className="flex-1 overflow-y-auto flex flex-col min-h-0">
+            {ticketHeader}
+            {ticketLinesSection}
+            {ticketNotesAndTotals}
+          </div>
+          {ticketActionButtons}
+        </div>
+      );
+    }
+
+    return (
+      <>
+        {ticketHeader}
+        {ticketLinesSection}
+        {ticketNotesAndTotals}
+        {ticketActionButtons}
+      </>
+    );
+  };
 
   return (
-    <div
-      className={cn(
-        'flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-slate-50 relative',
-        activeLines.length > 0 && 'pb-24 md:pb-0'
-      )}
-    >
+    <div className="flex-1 flex flex-col md:flex-row min-h-0 overflow-hidden bg-slate-50 relative">
       {/* LEFT: MENU GRID */}
       <div
-        className="flex-1 flex flex-col min-w-0 p-3 sm:p-4 overflow-hidden"
+        className="flex-1 flex flex-col min-w-0 min-h-0 px-3 pt-3 sm:px-4 sm:pt-4 pb-0 overflow-hidden"
       >
         {/* Happy Hour Banner */}
         <AnimatePresence>
@@ -1222,15 +1615,15 @@ export function RegisterView({
           )}
         </AnimatePresence>
 
-        {/* Search + Tile Style Toggle */}
-        <div className="flex items-center gap-2 mb-3 shrink-0">
-          <div className="relative flex-1">
+        {/* Search + Display Mode Switcher (Grid / List / Scroll-Spy) */}
+        <div className="flex items-center gap-1.5 sm:gap-2 mb-2.5 shrink-0">
+          <div className="relative flex-1 min-w-0">
             <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <Input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Cari nama menu atau kode (mis. KPI-01)..."
+              placeholder="Cari menu atau kode..."
               className="pl-10 pr-10"
             />
             {searchQuery && (
@@ -1255,18 +1648,27 @@ export function RegisterView({
               {
                 id: 'photo',
                 label: (
-                  <span className="inline-flex items-center" title="Ubin Foto">
+                  <span className="inline-flex items-center" title="Tampilan Grid">
                     <LayoutGrid className="w-4 h-4" />
-                    <span className="sr-only">Ubin Foto</span>
+                    <span className="sr-only">Tampilan Grid</span>
                   </span>
                 ),
               },
               {
                 id: 'compact',
                 label: (
-                  <span className="inline-flex items-center" title="Ubin Ringkas">
+                  <span className="inline-flex items-center" title="Tampilan List">
                     <Rows3 className="w-4 h-4" />
-                    <span className="sr-only">Ubin Ringkas</span>
+                    <span className="sr-only">Tampilan List</span>
+                  </span>
+                ),
+              },
+              {
+                id: 'scroll_spy',
+                label: (
+                  <span className="inline-flex items-center" title="Tampilan Scroll-Spy">
+                    <PanelLeft className="w-4 h-4" />
+                    <span className="sr-only">Tampilan Scroll-Spy</span>
                   </span>
                 ),
               },
@@ -1274,42 +1676,44 @@ export function RegisterView({
           />
         </div>
 
-        {/* Category Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2.5 shrink-0">
-          {[
-            { id: 'all', name: 'Semua Menu' },
-            ...visibleCategories.map((c) => ({ id: c.id, name: c.name })),
-          ].map((cat) => {
-            const isActive = selectedCategoryId === cat.id;
-            return (
-              <button
-                key={cat.id}
-                type="button"
-                onClick={() => setSelectedCategoryId(cat.id)}
-                className={cn(
-                  'relative h-10 px-4 rounded-xl text-[13px] font-semibold whitespace-nowrap transition-colors border shrink-0 cursor-pointer',
-                  'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
-                  isActive
-                    ? 'text-white border-slate-900'
-                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100/80 hover:text-slate-900'
-                )}
-              >
-                {isActive && (
-                  <motion.span
-                    layoutId="register-cat-pill"
-                    transition={
-                      shouldReduceMotion
-                        ? { duration: 0 }
-                        : { type: 'spring', stiffness: 450, damping: 34 }
-                    }
-                    className="absolute inset-0 rounded-xl bg-slate-900 shadow-xs"
-                  />
-                )}
-                <span className="relative z-10">{cat.name}</span>
-              </button>
-            );
-          })}
-        </div>
+        {/* Category Pills (Grid & List modes) */}
+        {!isScrollSpyMode && (
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2.5 shrink-0">
+            {[
+              { id: 'all', name: 'Semua Menu' },
+              ...visibleCategories.map((c) => ({ id: c.id, name: c.name })),
+            ].map((cat) => {
+              const isActive = selectedCategoryId === cat.id;
+              return (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setSelectedCategoryId(cat.id)}
+                  className={cn(
+                    'relative h-10 px-4 rounded-xl text-[13px] font-semibold whitespace-nowrap transition-colors border shrink-0 cursor-pointer',
+                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
+                    isActive
+                      ? 'text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100/80 hover:text-slate-900'
+                  )}
+                >
+                  {isActive && (
+                    <motion.span
+                      layoutId="register-cat-pill"
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0 }
+                          : { duration: 0.14, ease: [0.22, 1, 0.36, 1] }
+                      }
+                      className="absolute inset-0 rounded-xl bg-slate-900 shadow-xs"
+                    />
+                  )}
+                  <span className="relative z-10">{cat.name}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* 86 Board Strip */}
         {(eightySixedItems.length > 0 || lowStockItems.length > 0) && (
@@ -1342,207 +1746,250 @@ export function RegisterView({
           </div>
         )}
 
-        {/* Item Tile Grid */}
-        <div className="flex-1 min-h-0 overflow-y-auto pr-1">
-          {filteredItems.length === 0 ? (
+        {/* Item Tile Area */}
+        {!isScrollSpyMode ? (
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+            {filteredItems.length === 0 ? (
+              <div className="h-48 rounded-xl border border-dashed border-slate-200 bg-white flex flex-col items-center justify-center text-center p-6 text-slate-500">
+                <Search className="w-7 h-7 text-slate-300 mb-2" />
+                <p className="text-sm font-semibold text-slate-900">Menu tidak ditemukan</p>
+                <p className="text-xs mt-1">Coba kata kunci lain atau pilih kategori Semua Menu.</p>
+              </div>
+            ) : (
+              <div
+                className={cn(
+                  'grid gap-2.5 sm:gap-3',
+                  activeLines.length > 0 ? 'pb-24 md:pb-4' : 'pb-4'
+                )}
+                style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' }}
+              >
+                {filteredItems.map((item, idx) => renderMenuTile(item, idx < 8))}
+              </div>
+            )}
+          </div>
+        ) : categorizedSections.length === 0 ? (
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
             <div className="h-48 rounded-xl border border-dashed border-slate-200 bg-white flex flex-col items-center justify-center text-center p-6 text-slate-500">
               <Search className="w-7 h-7 text-slate-300 mb-2" />
               <p className="text-sm font-semibold text-slate-900">Menu tidak ditemukan</p>
-              <p className="text-xs mt-1">Coba kata kunci lain atau pilih kategori Semua Menu.</p>
+              <p className="text-xs mt-1">Coba kata kunci lain untuk menampilkan daftar kategori.</p>
             </div>
-          ) : (
-            <div
-              className="grid gap-2.5 sm:gap-3 pb-4"
-              style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' }}
+          </div>
+        ) : isSideCategoryLayout ? (
+          <div className="flex-1 min-h-0 flex gap-2 sm:gap-3">
+            {/* Left Vertical Scroll-Spy Category Tabs (Desktop, Tablet Landscape & HP Portrait) */}
+            <nav
+              aria-label="Kategori Menu"
+              className={cn(
+                'w-[88px] min-[375px]:w-[96px] sm:w-[124px] md:w-[136px] lg:w-[156px] shrink-0 overflow-y-auto no-scrollbar flex flex-col gap-1.5 pr-0.5',
+                activeLines.length > 0 ? 'pb-24 md:pb-4' : 'pb-4'
+              )}
             >
-              {filteredItems.map((item, idx) => {
-                const st = stockStatus(item);
-                const isUnavailable = !item.available || st === 'out';
-                const hhRule = scheduledRuleForItem(discountRules, item, now);
-                const hasMods = item.modifierGroupIds.length > 0;
-
-                let badgeNode: React.ReactNode = null;
-                let badgeAria = '';
-                if (isUnavailable) {
-                  badgeNode = (
-                    <Badge variant="destructive" className="px-1.5 py-0 text-[10px]">
-                      Habis
-                    </Badge>
-                  );
-                  badgeAria = ', Habis';
-                } else if (st === 'low') {
-                  badgeNode = (
-                    <Badge variant="warning" className="px-1.5 py-0 text-[10px] tabular-nums">
-                      {item.stockOnHand} sisa
-                    </Badge>
-                  );
-                  badgeAria = `, ${item.stockOnHand} tersisa`;
-                } else if (hhRule) {
-                  badgeNode = (
-                    <Badge variant="success" className="px-1.5 py-0 text-[10px] tabular-nums">
-                      {scheduledRuleBadgeText(hhRule)}
-                    </Badge>
-                  );
-                  badgeAria = ', harga Jam Ngopi';
-                } else if (hasMods) {
-                  badgeNode = (
-                    <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                      Opsi
-                    </Badge>
-                  );
-                }
-
-                const ariaName = `${item.name}, ${formatCents(item.priceCents)}${badgeAria}`;
-
-                if (tileStyle === 'compact') {
-                  return (
-                    <motion.button
-                      key={item.id}
-                      type="button"
-                      disabled={isUnavailable}
-                      aria-disabled={isUnavailable}
-                      aria-label={ariaName}
-                      onClick={() => handleItemTileClick(item)}
-                      whileHover={
-                        isUnavailable || shouldReduceMotion
-                          ? undefined
-                          : { y: -2, transition: { duration: 0.15 } }
-                      }
-                      whileTap={
-                        isUnavailable || shouldReduceMotion
-                          ? undefined
-                          : { scale: 0.97 }
-                      }
-                      className={cn(
-                        'h-[108px] p-3 rounded-xl border text-left flex flex-col justify-between transition-colors shadow-2xs',
-                        'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
-                        isUnavailable
-                          ? 'bg-slate-100 border-slate-200 cursor-not-allowed opacity-70'
-                          : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-md cursor-pointer'
-                      )}
-                    >
-                      <div>
-                        <span className="font-serif font-semibold text-[15px] leading-snug text-slate-900 line-clamp-2 block">
-                          {item.name}
-                        </span>
-                        <span className="text-[11px] text-slate-500 block mt-0.5">
-                          {item.code}
-                        </span>
-                      </div>
-                      <div className="flex items-center justify-between w-full gap-1">
-                        <span className="font-bold text-[14px] text-slate-900 tabular-nums">
-                          {formatCents(item.priceCents)}
-                        </span>
-                        {badgeNode}
-                      </div>
-                    </motion.button>
-                  );
-                }
-
+              {categorizedSections.map((section) => {
+                const isActive = activeSpyCategoryId === section.category.id;
                 return (
-                  <motion.button
-                    key={item.id}
+                  <button
+                    key={section.category.id}
+                    ref={(el) => {
+                      navButtonRefs.current[section.category.id] = el;
+                    }}
                     type="button"
-                    disabled={isUnavailable}
-                    aria-disabled={isUnavailable}
-                    aria-label={ariaName}
-                    onClick={() => handleItemTileClick(item)}
-                    whileHover={
-                      isUnavailable || shouldReduceMotion
-                        ? undefined
-                        : { y: -2, transition: { duration: 0.15 } }
-                    }
-                    whileTap={
-                      isUnavailable || shouldReduceMotion
-                        ? undefined
-                        : { scale: 0.97 }
-                    }
+                    aria-current={isActive ? 'location' : undefined}
+                    onClick={() => scrollToCategory(section.category.id)}
                     className={cn(
-                      'rounded-xl border text-left flex flex-col overflow-hidden transition-colors shadow-2xs',
+                      'min-h-[42px] sm:min-h-[44px] w-full px-2 py-2 sm:px-3 rounded-xl border text-left text-[11px] min-[375px]:text-[12px] sm:text-[13px] font-semibold flex items-center justify-between gap-1 sm:gap-1.5 shrink-0 transition-colors cursor-pointer',
                       'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
-                      isUnavailable
-                        ? 'bg-white border-slate-200 cursor-not-allowed'
-                        : 'bg-white border-slate-200 hover:border-slate-300 hover:shadow-md cursor-pointer'
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100/80 hover:text-slate-900'
                     )}
                   >
-                    <div
+                    <span className="line-clamp-2 leading-tight sm:leading-snug">
+                      {section.category.name}
+                    </span>
+                    <span
                       className={cn(
-                        'w-full aspect-[3/2] bg-slate-100',
-                        isUnavailable && 'opacity-45 grayscale-[60%]'
+                        'hidden sm:inline-flex text-[11px] font-bold tabular-nums shrink-0 px-1.5 py-0.5 rounded-md',
+                        isActive
+                          ? 'bg-white/15 text-white'
+                          : 'bg-slate-100 text-slate-500'
                       )}
                     >
-                      <DishImage
-                        item={item}
-                        variant="tile"
-                        priority={idx < 8 ? 'high' : 'auto'}
-                        sizes="(min-width: 1280px) 180px, (min-width: 768px) 200px, 48vw"
-                        className="w-full h-full"
-                      />
-                    </div>
-                    <div className="p-2.5 sm:p-3 flex-1 flex flex-col justify-between w-full">
-                      <span className="font-serif font-semibold text-[14px] sm:text-[15px] leading-[19px] text-slate-900 line-clamp-2 min-h-[38px] block">
-                        {item.name}
-                      </span>
-                      <div className="mt-1.5 flex items-center justify-between w-full gap-1">
-                        <span className="font-bold text-[14px] leading-none text-slate-900 tabular-nums">
-                          {formatCents(item.priceCents)}
-                        </span>
-                        {badgeNode}
-                      </div>
-                    </div>
-                  </motion.button>
+                      {section.items.length}
+                    </span>
+                  </button>
                 );
               })}
+            </nav>
+
+            {/* Right Categorized Product List */}
+            <div
+              ref={spyScrollRef}
+              onScroll={handleSpyScroll}
+              className="flex-1 min-w-0 min-h-0 overflow-y-auto pr-0.5 sm:pr-1"
+            >
+              <div
+                className={cn(
+                  'space-y-4 sm:space-y-5',
+                  activeLines.length > 0 ? 'pb-24 md:pb-4' : 'pb-4'
+                )}
+              >
+                {categorizedSections.map((section, sectionIdx) => (
+                  <section
+                    key={section.category.id}
+                    ref={(el) => {
+                      sectionRefs.current[section.category.id] = el;
+                    }}
+                    data-category-id={section.category.id}
+                    aria-label={section.category.name}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+                      <h3 className="text-[12px] sm:text-[13px] font-bold uppercase tracking-wider text-slate-700">
+                        {section.category.name}
+                      </h3>
+                      <span className="text-[11px] font-semibold text-slate-500 tabular-nums shrink-0">
+                        {section.items.length} menu
+                      </span>
+                    </div>
+                    <div className="grid gap-2 sm:gap-3 [grid-template-columns:repeat(auto-fill,minmax(112px,1fr))] sm:[grid-template-columns:repeat(auto-fill,minmax(140px,1fr))]">
+                      {section.items.map((item, idx) =>
+                        renderMenuTile(item, sectionIdx === 0 && idx < 8)
+                      )}
+                    </div>
+                  </section>
+                ))}
+              </div>
             </div>
-          )}
-        </div>
+          </div>
+        ) : (
+          /* Tablet Portrait & HP Landscape: Sticky Horizontal Scroll-Spy Tabs + Product Sections */
+          <div
+            ref={spyScrollRef}
+            onScroll={handleSpyScroll}
+            className="flex-1 min-w-0 min-h-0 overflow-y-auto pr-0.5"
+          >
+            <nav
+              ref={stickyTabsRef}
+              aria-label="Kategori Menu"
+              className="sticky top-0 z-10 -mx-0.5 px-0.5 pt-0.5 pb-2.5 mb-2.5 bg-slate-50/95 backdrop-blur-xs border-b border-slate-200/80 flex items-center gap-1.5 overflow-x-auto no-scrollbar"
+            >
+              {categorizedSections.map((section) => {
+                const isActive = activeSpyCategoryId === section.category.id;
+                return (
+                  <button
+                    key={section.category.id}
+                    ref={(el) => {
+                      navButtonRefs.current[section.category.id] = el;
+                    }}
+                    type="button"
+                    aria-current={isActive ? 'location' : undefined}
+                    onClick={() => scrollToCategory(section.category.id)}
+                    className={cn(
+                      'min-h-[40px] px-3.5 rounded-xl text-[13px] font-semibold whitespace-nowrap border flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer',
+                      'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20',
+                      isActive
+                        ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100/80 hover:text-slate-900'
+                    )}
+                  >
+                    <span>{section.category.name}</span>
+                    <span
+                      className={cn(
+                        'text-[11px] font-bold tabular-nums',
+                        isActive ? 'text-white/80' : 'text-slate-400'
+                      )}
+                    >
+                      {section.items.length}
+                    </span>
+                  </button>
+                );
+              })}
+            </nav>
+
+            <div
+              className={cn(
+                'space-y-5',
+                activeLines.length > 0 ? 'pb-24 md:pb-4' : 'pb-4'
+              )}
+            >
+              {categorizedSections.map((section, sectionIdx) => (
+                <section
+                  key={section.category.id}
+                  ref={(el) => {
+                    sectionRefs.current[section.category.id] = el;
+                  }}
+                  data-category-id={section.category.id}
+                  aria-label={section.category.name}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-2 px-0.5">
+                    <h3 className="text-[13px] font-bold uppercase tracking-wider text-slate-700">
+                      {section.category.name}
+                    </h3>
+                    <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+                      {section.items.length} menu
+                    </span>
+                  </div>
+                  <div
+                    className="grid gap-2.5 sm:gap-3"
+                    style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))' }}
+                  >
+                    {section.items.map((item, idx) =>
+                      renderMenuTile(item, sectionIdx === 0 && idx < 8)
+                    )}
+                  </div>
+                </section>
+              ))}
+            </div>
+          </div>
+        )}
 
       </div>
 
       {/* RIGHT: ORDER TICKET PANEL (DESKTOP) */}
       <div className="hidden md:flex w-[320px] lg:w-[376px] xl:w-[408px] bg-white border-l border-slate-200 flex-col min-h-0 h-full shrink-0">
-        {orderTicketContent}
+        {renderOrderTicket('desktop')}
       </div>
 
       {/* FLOATING CART BAR (MOBILE) */}
       <AnimatePresence>
-        {activeLines.length > 0 && (
+        {activeLines.length > 0 && !isMobileCartOpen && (
           <motion.div
-            initial={shouldReduceMotion ? false : { opacity: 0, y: 24 }}
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 14 }}
             animate={{ opacity: 1, y: 0 }}
-            exit={shouldReduceMotion ? undefined : { opacity: 0, y: 24 }}
-            className="md:hidden fixed bottom-4 left-4 right-4 z-40"
+            exit={shouldReduceMotion ? undefined : { opacity: 0, y: 14 }}
+            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+            className="md:hidden absolute bottom-2.5 left-3 right-3 z-30 pointer-events-none"
           >
             <Button
               variant="default"
               size="lg"
               onClick={() => setIsMobileCartOpen(true)}
               className={cn(
-                'w-full justify-between px-4 py-3.5 shadow-xl text-white rounded-2xl border cursor-pointer',
+                'pointer-events-auto w-full h-auto min-h-[54px] justify-between gap-2 px-3.5 py-2.5 shadow-xl text-white rounded-2xl border whitespace-normal',
                 isOrderFullyPaid
                   ? 'bg-emerald-600 hover:bg-emerald-700 border-emerald-500'
                   : 'bg-slate-900 hover:bg-slate-800 border-slate-700'
               )}
             >
-              <span className="flex items-center gap-2.5">
-                <div
+              <span className="flex items-center gap-2.5 min-w-0">
+                <span
                   className={cn(
-                    'w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs',
+                    'w-7 h-7 rounded-xl flex items-center justify-center font-bold text-xs shrink-0 tabular-nums',
                     isOrderFullyPaid
                       ? 'bg-white/20 text-white'
                       : 'bg-emerald-500/20 text-emerald-400'
                   )}
                 >
                   {totalQtyCount}
-                </div>
-                <span className="font-semibold text-sm">
-                  {isOrderFullyPaid ? 'Pesanan Lunas' : 'Keranjang Pesanan'}
+                </span>
+                <span className="font-semibold text-sm truncate">
+                  {isOrderFullyPaid ? 'Pesanan Lunas' : 'Keranjang'}
                 </span>
               </span>
-              <span className="flex items-center gap-2 font-bold text-base tabular-nums">
+              <span className="flex items-center gap-2 font-bold text-sm sm:text-base tabular-nums shrink-0">
                 <span>{formatCents(currentOrder.totalDueCents)}</span>
-                <span className="text-xs bg-white/20 px-2 py-1 rounded-lg font-medium">
-                  {isOrderFullyPaid ? 'Struk / Selesai →' : 'Buka →'}
+                <span className="text-xs bg-white/20 px-2.5 py-1 rounded-lg font-semibold whitespace-nowrap">
+                  {isOrderFullyPaid ? 'Struk →' : 'Buka →'}
                 </span>
               </span>
             </Button>
@@ -1555,32 +2002,32 @@ export function RegisterView({
         open={isMobileCartOpen}
         onClose={() => setIsMobileCartOpen(false)}
         side="bottom"
-        className="max-h-[92dvh] rounded-t-3xl"
+        titleId="mobile-cart-sheet-title"
+        className="md:hidden h-[88dvh] max-h-[88dvh] rounded-t-3xl"
       >
-        <div className="flex flex-col h-full max-h-[90dvh] overflow-hidden">
-          <div className="px-4 py-3.5 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
-            <div>
-              <h3 className="font-serif font-semibold text-base text-slate-900">
-                Detail Pesanan {currentOrder.orderNumber}
-              </h3>
-              <p className="text-xs text-slate-500">
-                {totalQtyCount} item · {formatCents(currentOrder.totalDueCents)}
-              </p>
-            </div>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setIsMobileCartOpen(false)}
-              className="text-slate-500"
-              aria-label="Tutup keranjang"
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between bg-slate-50 shrink-0">
+          <div>
+            <h3
+              id="mobile-cart-sheet-title"
+              className="font-display font-bold text-base text-slate-900"
             >
-              <X className="w-5 h-5" />
-            </Button>
+              Detail Pesanan {currentOrder.orderNumber}
+            </h3>
+            <p className="text-xs text-slate-500 tabular-nums">
+              {totalQtyCount} item · {formatCents(currentOrder.totalDueCents)}
+            </p>
           </div>
-          <div className="flex-1 overflow-y-auto flex flex-col min-h-0">
-            {orderTicketContent}
-          </div>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => setIsMobileCartOpen(false)}
+            className="text-slate-500"
+            aria-label="Tutup keranjang"
+          >
+            <X className="w-5 h-5" />
+          </Button>
         </div>
+        {renderOrderTicket('mobile')}
       </Sheet>
 
       {/* Modals */}
@@ -1618,6 +2065,14 @@ export function RegisterView({
         onClose={() => setIsPaymentOpen(false)}
         onRecordPayment={handleRecordPayment}
         onOpenReceipt={onOpenReceipt}
+      />
+
+      <PaymentCompletionDialog
+        data={completionData}
+        settings={settings}
+        onClose={() => setCompletionData(null)}
+        onOpenReceipt={onOpenReceipt}
+        onContinuePayment={() => setIsPaymentOpen(true)}
       />
 
       <DiscountSheet
@@ -1659,7 +2114,7 @@ export function RegisterView({
         maxWidthClass="max-w-[440px]"
       >
         <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-          <h2 id="cust-picker-title" className="font-serif font-semibold text-lg text-slate-900">
+          <h2 id="cust-picker-title" className="font-display font-bold text-lg text-slate-900">
             Pilih Tamu
           </h2>
           <Button
@@ -1723,7 +2178,7 @@ export function RegisterView({
         maxWidthClass="max-w-[420px]"
       >
         <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-          <h2 id="item-disc-title" className="font-serif font-semibold text-lg text-slate-900">
+          <h2 id="item-disc-title" className="font-display font-bold text-lg text-slate-900">
             Diskon {discountingLine?.nameSnapshot}
           </h2>
           <Button
@@ -1800,7 +2255,7 @@ export function RegisterView({
         maxWidthClass="max-w-[420px]"
       >
         <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between">
-          <h2 id="comp-item-title" className="font-serif font-semibold text-lg text-slate-900">
+          <h2 id="comp-item-title" className="font-display font-bold text-lg text-slate-900">
             Komplimen {compingLine?.nameSnapshot}
           </h2>
           <Button

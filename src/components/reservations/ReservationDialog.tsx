@@ -168,7 +168,7 @@ export function ReservationDialog({
   return (
     <Modal open={open} onClose={onClose} titleId="res-dialog-title" maxWidthClass="max-w-[500px]">
       <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-        <h2 id="res-dialog-title" className="font-serif font-semibold text-[20px] text-slate-900">
+        <h2 id="res-dialog-title" className="font-display font-bold text-[20px] text-slate-900">
           {editing ? 'Ubah Reservasi' : 'Reservasi Baru'}
         </h2>
         <Button

@@ -67,7 +67,6 @@ export interface PeriodReport {
   tableTurns: number;
   cardPaymentsCount: number;
   cardPaymentsCents: number;
-  cardTipsCents: number;
   cashPaymentsCount: number;
   cashPaymentsCents: number;
   refundsCount: number;
@@ -138,7 +137,6 @@ export function computePeriodReport(
 
   let cardPaymentsCount = 0;
   let cardPaymentsCents = 0;
-  let cardTipsCents = 0;
   let cashPaymentsCount = 0;
   let cashPaymentsCents = 0;
   let refundsCount = 0;
@@ -249,7 +247,6 @@ export function computePeriodReport(
       if (p.method === 'card_demo') {
         cardPaymentsCount++;
         cardPaymentsCents += p.amountCents;
-        cardTipsCents += p.tipCents || 0;
       } else {
         cashPaymentsCount++;
         cashPaymentsCents += p.amountCents;
@@ -360,7 +357,6 @@ export function computePeriodReport(
     tableTurns,
     cardPaymentsCount,
     cardPaymentsCents,
-    cardTipsCents,
     cashPaymentsCount,
     cashPaymentsCents,
     refundsCount,

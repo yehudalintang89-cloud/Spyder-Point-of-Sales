@@ -56,7 +56,7 @@ export function SeatPartyDialog({
   return (
     <Modal open={open} onClose={onClose} titleId="seat-party-title" maxWidthClass="max-w-[540px]">
       <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-        <h2 id="seat-party-title" className="font-serif font-semibold text-[20px] text-slate-900">
+        <h2 id="seat-party-title" className="font-display font-bold text-[20px] text-slate-900">
           Dudukkan {guestName || 'tamu walk-in'}, {partySize} orang
         </h2>
         <Button

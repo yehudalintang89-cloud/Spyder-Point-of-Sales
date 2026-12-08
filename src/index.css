@@ -1,9 +1,10 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: 'Outfit', sans-serif;
-  --font-serif: 'Fraunces', Georgia, serif;
-  --font-display: 'Fraunces', Georgia, serif;
+  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-display: 'Plus Jakarta Sans', 'Inter', system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-serif: Georgia, Cambria, 'Times New Roman', serif;
   --color-canvas: #F8FAFC;
   --color-surface: #FFFFFF;
   --color-primary: #0F172A;
@@ -24,19 +25,23 @@
 }
 
 body {
-  font-family: 'Outfit', sans-serif;
+  font-family: var(--font-sans);
   background-color: #F8FAFC;
   color: #0F172A;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Fraunces for headings and coffee house branding */
-h1, h2, h3, .font-serif, .font-display, .font-fraunces {
-  font-family: 'Fraunces', Georgia, serif;
+/* Plus Jakarta Sans for headings, titles, and brand display */
+h1, h2, h3, .font-display {
+  font-family: var(--font-display);
 }
 
-.font-sans, .font-outfit {
-  font-family: 'Outfit', sans-serif;
+.font-sans {
+  font-family: var(--font-sans);
+}
+
+.font-mono {
+  font-family: var(--font-mono);
 }
 
 .tabular-nums {

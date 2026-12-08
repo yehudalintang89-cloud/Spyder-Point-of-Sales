@@ -1,6 +1,7 @@
+import { useEffect, useState } from 'react';
 import { Order, RestaurantSettings } from '../types';
 import { formatCents, formatDateTime } from '../storage';
-import { Printer, X } from 'lucide-react';
+import { Check, Printer, Share2, X } from 'lucide-react';
 import { OrderTotals } from './OrderTotals';
 import { Button, Dialog } from './ui';
 
@@ -9,11 +10,134 @@ interface ReceiptModalProps {
   settings: RestaurantSettings;
   isOpen: boolean;
   onClose: () => void;
+  onShowToast?: (msg: string, type?: 'success' | 'warning' | 'error' | 'info') => void;
 }
 
-export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalProps) {
+function formatReceiptShareText(order: Order, settings: RestaurantSettings): string {
+  const lines: string[] = [];
+  lines.push(settings.name);
+  if (settings.address) lines.push(settings.address);
+  if (settings.phone) lines.push(settings.phone);
+  lines.push('--------------------------------');
+  lines.push(`Pesanan   : ${order.orderNumber}`);
+  lines.push(`Tanggal   : ${formatDateTime(order.openedAt)}`);
+  lines.push(
+    `Layanan   : ${
+      order.type === 'dine_in'
+        ? `Meja ${order.tableNumber ?? '-'} (${order.guestCount} tamu)`
+        : 'Bawa Pulang'
+    }`
+  );
+  if (order.customerName) {
+    lines.push(`Pelanggan : ${order.customerName}`);
+  }
+  lines.push(`Kasir     : ${order.operatorName}`);
+  lines.push('--------------------------------');
+
+  for (const line of order.lines.filter((l) => !l.voided)) {
+    lines.push(`${line.quantity}x ${line.nameSnapshot}  ${formatCents(line.lineTotalCents)}`);
+    for (const mod of line.selectedModifiers) {
+      lines.push(
+        `  + ${mod.optionName}${
+          mod.priceDeltaCents > 0 ? ` (+${formatCents(mod.priceDeltaCents * line.quantity)})` : ''
+        }`
+      );
+    }
+    if (line.lineNote) {
+      lines.push(`  Catatan: "${line.lineNote}"`);
+    }
+    if (line.lineDiscountCents > 0) {
+      lines.push(
+        `  ${line.lineDiscountLabel || 'Diskon'}: -${formatCents(line.lineDiscountCents)}`
+      );
+    }
+  }
+
+  lines.push('--------------------------------');
+  lines.push(`Subtotal  : ${formatCents(order.subtotalCents)}`);
+  if (order.discountCents > 0) {
+    lines.push(`Diskon    : -${formatCents(order.discountCents)}`);
+  }
+  if (order.serviceChargeCents > 0) {
+    lines.push(
+      `Layanan (${settings.serviceChargePercent}%): ${formatCents(order.serviceChargeCents)}`
+    );
+  }
+  lines.push(`Pajak PB1 (${settings.taxRatePercent}%): ${formatCents(order.taxCents)}`);
+  lines.push(`TOTAL     : ${formatCents(order.totalDueCents)}`);
+
+  for (const p of order.payments) {
+    lines.push(
+      `Bayar (${p.method === 'cash' ? 'Tunai' : 'QRIS/Kartu'}): ${formatCents(p.amountCents)}`
+    );
+    if (p.splitItems && p.splitItems.length > 0) {
+      lines.push(`  (${p.splitItems.map((si) => `${si.quantity}x ${si.name}`).join(', ')})`);
+    }
+    if (p.tenderedCents && p.tenderedCents > 0) {
+      lines.push(
+        `  Terima ${formatCents(p.tenderedCents)} / Kembali ${formatCents(p.changeDueCents || 0)}`
+      );
+    }
+  }
+
+  const remaining = Math.max(0, order.totalDueCents - order.amountPaidCents);
+  lines.push(`Sisa      : ${formatCents(remaining)}`);
+  if (settings.receiptFooter) {
+    lines.push('--------------------------------');
+    lines.push(settings.receiptFooter);
+  }
+  return lines.join('\n');
+}
+
+export function ReceiptModal({
+  order,
+  settings,
+  isOpen,
+  onClose,
+  onShowToast,
+}: ReceiptModalProps) {
+  const [copiedJustNow, setCopiedJustNow] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setCopiedJustNow(false);
+    }
+  }, [isOpen]);
+
   const handlePrint = () => {
     window.print();
+  };
+
+  const handleShare = async () => {
+    if (!order) return;
+    const shareText = formatReceiptShareText(order, settings);
+    const title = `Struk ${order.orderNumber} - ${settings.name}`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title, text: shareText });
+        return;
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        // Fall through to clipboard copy if share failed
+      }
+    }
+
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+        setCopiedJustNow(true);
+        onShowToast?.('Teks struk disalin ke papan klip untuk dibagikan', 'success');
+        window.setTimeout(() => setCopiedJustNow(false), 2000);
+        return;
+      }
+    } catch {
+      // Fallback below
+    }
+
+    onShowToast?.('Perangkat tidak mendukung fitur bagikan langsung', 'warning');
   };
 
   return (
@@ -22,24 +146,48 @@ export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalP
       onClose={onClose}
       titleId="receipt-modal-title"
       maxWidthClass="max-w-[440px]"
+      fullscreenOnMobileAndTablet
     >
       {order && (
         <>
           {/* Modal Header (Hidden on print) */}
-          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between no-print bg-slate-50/70 shrink-0">
-            <h3 id="receipt-modal-title" className="font-serif font-semibold text-base text-slate-900">
+          <div className="px-4 sm:px-6 py-3 border-b border-slate-200 flex items-center justify-between gap-2 no-print bg-slate-50/70 shrink-0">
+            <h3
+              id="receipt-modal-title"
+              className="font-display font-bold text-base text-slate-900 truncate"
+            >
               Pratinjau Struk
             </h3>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 shrink-0">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={handleShare}
+                className="bg-white"
+                aria-label="Bagikan struk"
+              >
+                {copiedJustNow ? (
+                  <>
+                    <Check className="w-4 h-4 text-emerald-600" />
+                    <span>Tersalin</span>
+                  </>
+                ) : (
+                  <>
+                    <Share2 className="w-4 h-4" />
+                    <span>Bagikan</span>
+                  </>
+                )}
+              </Button>
               <Button variant="default" size="sm" onClick={handlePrint}>
                 <Printer className="w-4 h-4" />
-                Cetak struk
+                <span className="sm:hidden">Cetak</span>
+                <span className="hidden sm:inline">Cetak struk</span>
               </Button>
               <Button
                 variant="ghost"
                 size="icon"
                 onClick={onClose}
-                className="text-slate-500"
+                className="text-slate-500 -mr-1.5"
                 aria-label="Tutup struk"
               >
                 <X className="w-5 h-5" />
@@ -48,10 +196,11 @@ export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalP
           </div>
 
           {/* Receipt Content Body */}
-          <div className="p-4 sm:p-6 overflow-y-auto font-sans tabular-nums text-[13px] text-slate-900 flex flex-col gap-4 print-root bg-white">
+          <div className="flex-1 min-h-0 overflow-y-auto bg-slate-100/80 lg:bg-white p-3.5 sm:p-6 lg:p-0">
+            <div className="w-full max-w-[440px] mx-auto bg-white rounded-2xl border border-slate-200/80 shadow-xs lg:rounded-none lg:border-0 lg:shadow-none p-4 sm:p-6 font-mono tabular-nums text-[12.5px] text-slate-900 flex flex-col gap-4 print-root">
             {/* Header */}
             <div className="text-center flex flex-col gap-1 border-b border-dashed border-slate-300 pb-4">
-              <h2 className="font-bold text-lg tracking-tight font-serif">{settings.name}</h2>
+              <h2 className="font-bold text-lg tracking-tight font-display">{settings.name}</h2>
               <p className="text-xs text-slate-500">{settings.address}</p>
               <p className="text-xs text-slate-500">{settings.phone}</p>
             </div>
@@ -127,7 +276,7 @@ export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalP
             </div>
 
             {/* Payments & Refunds */}
-            <div className="flex flex-col gap-1 text-xs border-b border-dashed border-slate-300 pb-3">
+            <div className="flex flex-col gap-1.5 text-xs border-b border-dashed border-slate-300 pb-3">
               {order.payments.map((payment) => (
                 <div key={payment.id} className="space-y-0.5">
                   <div className="flex justify-between">
@@ -138,32 +287,21 @@ export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalP
                       {formatCents(payment.amountCents)}
                     </span>
                   </div>
-                  {payment.tipCents && payment.tipCents > 0 ? (
-                    <div className="flex justify-between text-[11px] text-slate-500 pl-3">
-                      <span>Tip:</span>
-                      <span className="tabular-nums">{formatCents(payment.tipCents)}</span>
+                  {payment.splitItems && payment.splitItems.length > 0 && (
+                    <div className="text-[11px] text-slate-500 pl-3">
+                      {payment.splitItems.map((si) => `${si.quantity}x ${si.name}`).join(', ')}
                     </div>
-                  ) : null}
+                  )}
+                  {payment.tenderedCents !== undefined && payment.tenderedCents > 0 && (
+                    <div className="flex justify-between text-slate-500 text-[11px] pl-3">
+                      <span>Tunai Diterima / Kembali:</span>
+                      <span className="tabular-nums">
+                        {formatCents(payment.tenderedCents)} / {formatCents(payment.changeDueCents || 0)}
+                      </span>
+                    </div>
+                  )}
                 </div>
               ))}
-
-              {order.payments.some((p) => p.tenderedCents) && (
-                <div className="flex justify-between text-slate-500 text-[11px]">
-                  <span>Tunai Diterima:</span>
-                  <span className="tabular-nums">
-                    {formatCents(order.payments.find((p) => p.tenderedCents)?.tenderedCents || 0)}
-                  </span>
-                </div>
-              )}
-
-              {order.payments.some((p) => p.changeDueCents) && (
-                <div className="flex justify-between text-slate-500 text-[11px]">
-                  <span>Kembalian:</span>
-                  <span className="tabular-nums">
-                    {formatCents(order.payments.find((p) => p.changeDueCents)?.changeDueCents || 0)}
-                  </span>
-                </div>
-              )}
 
               {order.refunds.map((refund) => (
                 <div key={refund.id} className="flex justify-between text-rose-600">
@@ -190,13 +328,16 @@ export function ReceiptModal({ order, settings, isOpen, onClose }: ReceiptModalP
               <p>{settings.receiptFooter}</p>
               <p className="text-[10px] mt-1 text-amber-700">[ Struk Simulasi POS ]</p>
             </div>
+            </div>
           </div>
 
           {/* Action Button (Hidden on print) */}
-          <div className="p-3.5 border-t border-slate-200 bg-slate-50/70 flex justify-end no-print shrink-0">
-            <Button variant="default" onClick={onClose}>
-              Selesai
-            </Button>
+          <div className="px-4 sm:px-6 py-3.5 border-t border-slate-200 bg-slate-50/70 no-print shrink-0">
+            <div className="w-full max-w-[440px] mx-auto flex justify-end">
+              <Button variant="default" onClick={onClose} className="w-full sm:w-auto">
+                Selesai
+              </Button>
+            </div>
           </div>
         </>
       )}

@@ -225,7 +225,7 @@ export function LandingDemo({
       >
         {/* Fake app bar 36px */}
         <div className="h-9 px-3 bg-white border-b border-slate-200 flex items-center justify-between shrink-0">
-          <span className="font-serif font-semibold text-[14px] text-slate-900">
+          <span className="font-display font-bold text-[14px] text-slate-900">
             Kopi Sudut
           </span>
           <div className="flex items-center gap-2">

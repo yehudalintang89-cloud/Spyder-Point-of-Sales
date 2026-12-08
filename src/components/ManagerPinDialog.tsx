@@ -94,14 +94,14 @@ export function ManagerPinDialog({
       titleId="manager-pin-title"
       maxWidthClass="max-w-[368px]"
     >
-      <div className="p-5 flex flex-col">
+      <div className="p-5 flex flex-col overflow-y-auto">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-slate-100 border border-slate-200 flex items-center justify-center text-slate-700 shrink-0 mt-0.5">
               <ShieldCheck className="w-4 h-4" />
             </div>
             <div>
-              <h2 id="manager-pin-title" className="font-serif font-semibold text-lg text-slate-900">
+              <h2 id="manager-pin-title" className="font-display font-bold text-lg text-slate-900">
                 Persetujuan Manajer
               </h2>
               <p className="mt-0.5 text-xs sm:text-[13px] text-slate-500">{actionSummary}</p>

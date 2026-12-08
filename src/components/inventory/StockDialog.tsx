@@ -153,7 +153,7 @@ export function StockDialog({
       maxWidthClass={mode === 'bulk_count' ? 'max-w-[560px]' : 'max-w-[440px]'}
     >
       <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
-        <h2 id="stock-dialog-title" className="font-serif font-semibold text-lg text-slate-900">
+        <h2 id="stock-dialog-title" className="font-display font-bold text-lg text-slate-900">
           {title}
         </h2>
         <Button
@@ -178,7 +178,7 @@ export function StockDialog({
               className="w-[60px] h-[40px] shrink-0"
             />
             <div className="min-w-0">
-              <div className="font-serif font-semibold text-[15px] text-slate-900 truncate">
+              <div className="font-sans font-semibold text-[15px] text-slate-900 truncate">
                 {item.name}
               </div>
               <div className="text-xs text-slate-500 tabular-nums">

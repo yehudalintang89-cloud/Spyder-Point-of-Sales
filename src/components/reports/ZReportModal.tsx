@@ -78,7 +78,7 @@ export function ZReportModal({
   return (
     <Dialog open={open} onClose={onClose} titleId="zreport-modal-title" maxWidthClass="max-w-[440px]">
       <div className="px-4 py-3.5 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 no-print shrink-0">
-        <h2 id="zreport-modal-title" className="font-serif font-semibold text-lg text-slate-900">
+        <h2 id="zreport-modal-title" className="font-display font-bold text-lg text-slate-900">
           Laporan Z
         </h2>
         <div className="flex items-center gap-1.5">

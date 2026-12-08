@@ -6,40 +6,49 @@ import {
   ModifierGroup,
   Order,
   RestaurantSettings,
-  Station,
 } from '../../types';
 import { useNow } from '../../hooks/useNow';
 import { allDayCounts, buildTickets, KdsTicket, ticketState } from '../../lib/kds';
-import { STATIONS, stationLabel, stationMeta } from '../../lib/stations';
 import { formatElapsed } from '../../lib/time';
 import { Modal } from '../Modal';
 import { KdsTicketCard } from './KdsTicketCard';
-import { AnimatedTabs, Badge, Button, Card } from '../ui';
+import { Badge, Button, Card } from '../ui';
 
 interface KitchenViewProps {
   orders: Order[];
+  recallSourceOrders?: Order[];
   menuItems: MenuItem[];
   modifierGroups: ModifierGroup[];
   settings: RestaurantSettings;
+  embedded?: boolean;
+  hasActiveFilter?: boolean;
+  hasAwaitingOrders?: boolean;
   onBumpLines: (orderId: string, lineIds: string[]) => void;
   onUnbumpLines: (orderId: string, lineIds: string[]) => void;
+  onOpenOrderDetail?: (orderId: string) => void;
+  onOpenInRegister?: (orderId: string) => void;
   onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
   onNavigateRegister: () => void;
 }
 
 export function KitchenView({
   orders,
+  recallSourceOrders,
   menuItems,
   modifierGroups,
   settings,
+  embedded = false,
+  hasActiveFilter = false,
+  hasAwaitingOrders = false,
   onBumpLines,
   onUnbumpLines,
+  onOpenOrderDetail,
+  onOpenInRegister,
   onShowToast,
   onNavigateRegister,
 }: KitchenViewProps) {
   const now = useNow(1000);
   const shouldReduceMotion = useReducedMotion();
-  const [stationFilter, setStationFilter] = useState<'all' | Station>('all');
   const [allDayDrawerOpen, setAllDayDrawerOpen] = useState(false);
   const [recallOpen, setRecallOpen] = useState(false);
 
@@ -48,27 +57,19 @@ export function KitchenView({
     [modifierGroups]
   );
 
-  const { activeTickets, recallTickets } = useMemo(
+  const { activeTickets } = useMemo(
     () => buildTickets(orders, menuItems),
     [orders, menuItems]
   );
 
-  const countsByStation = useMemo(() => {
-    const map: Record<Station, number> = { grill: 0, fry: 0, cold: 0, bar: 0, pastry: 0 };
-    for (const t of activeTickets) {
-      map[t.station] = (map[t.station] || 0) + 1;
-    }
-    return map;
-  }, [activeTickets]);
-
-  const filteredTickets = useMemo(() => {
-    if (stationFilter === 'all') return activeTickets;
-    return activeTickets.filter((t) => t.station === stationFilter);
-  }, [activeTickets, stationFilter]);
+  const { recallTickets } = useMemo(
+    () => buildTickets(recallSourceOrders ?? orders, menuItems),
+    [recallSourceOrders, orders, menuItems]
+  );
 
   const allDay = useMemo(
-    () => allDayCounts(filteredTickets, modGroupMap),
-    [filteredTickets, modGroupMap]
+    () => allDayCounts(activeTickets, modGroupMap),
+    [activeTickets, modGroupMap]
   );
 
   const summary = useMemo(() => {
@@ -76,7 +77,7 @@ export function KitchenView({
     let watch = 0;
     let late = 0;
     let maxMs = 0;
-    for (const t of filteredTickets) {
+    for (const t of activeTickets) {
       const st = ticketState(t, now, settings);
       if (st === 'on_time') onTime++;
       else if (st === 'watch') watch++;
@@ -85,36 +86,13 @@ export function KitchenView({
       if (ms > maxMs) maxMs = ms;
     }
     return {
-      total: filteredTickets.length,
+      total: activeTickets.length,
       onTime,
       watch,
       late,
-      longestWait: filteredTickets.length > 0 ? formatElapsed(maxMs) : '00:00',
+      longestWait: activeTickets.length > 0 ? formatElapsed(maxMs) : '00:00',
     };
-  }, [filteredTickets, now, settings]);
-
-  const stationTabOptions = useMemo(() => {
-    return [
-      {
-        id: 'all' as const,
-        label: 'Semua',
-        badge: <span className="tabular-nums opacity-75">{activeTickets.length}</span>,
-      },
-      ...STATIONS.map((s) => {
-        const Icon = s.icon;
-        return {
-          id: s.id as 'all' | Station,
-          label: (
-            <span className="inline-flex items-center gap-1.5">
-              <Icon className="w-3.5 h-3.5" />
-              <span>{s.label}</span>
-            </span>
-          ),
-          badge: <span className="tabular-nums opacity-75">{countsByStation[s.id]}</span>,
-        };
-      }),
-    ];
-  }, [activeTickets.length, countsByStation]);
+  }, [activeTickets, now, settings]);
 
   const handleToggleLine = (orderId: string, lineId: string, currentlyBumped: boolean) => {
     if (currentlyBumped) {
@@ -140,7 +118,7 @@ export function KitchenView({
     if (bumpedIds.length > 0) {
       onUnbumpLines(ticket.orderId, bumpedIds);
       onShowToast(
-        `Memanggil ulang ${ticket.orderNumber} ke stasiun ${stationLabel(ticket.station)}.`,
+        `Memanggil ulang ${ticket.orderNumber} ke antrean aktif.`,
         'info'
       );
       if (recallTickets.length <= 1) {
@@ -149,57 +127,64 @@ export function KitchenView({
     }
   };
 
+  const actionControls = (
+    <div className="flex items-center gap-2 shrink-0">
+      <Button
+        variant={allDayDrawerOpen ? 'default' : 'outline'}
+        size={embedded ? 'sm' : 'default'}
+        aria-pressed={allDayDrawerOpen}
+        onClick={() => setAllDayDrawerOpen((v) => !v)}
+        className="xl:hidden"
+      >
+        <ListOrdered className="w-4 h-4" />
+        <span>Ringkasan Item</span>
+      </Button>
+
+      <Button
+        variant="outline"
+        size={embedded ? 'sm' : 'default'}
+        disabled={recallTickets.length === 0}
+        title={
+          recallTickets.length === 0
+            ? 'Tidak ada tiket yang diselesaikan dalam 30 menit terakhir'
+            : 'Panggil ulang tiket yang baru selesai'
+        }
+        onClick={() => setRecallOpen(true)}
+      >
+        <Undo2 className="w-4 h-4" />
+        <span>Panggil Ulang</span>
+        {recallTickets.length > 0 && (
+          <Badge variant="secondary" className="tabular-nums py-0">
+            {recallTickets.length}
+          </Badge>
+        )}
+      </Button>
+    </div>
+  );
+
   return (
-    <div className="flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto">
-      {/* Header */}
-      <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-        <div>
-          <h1
-            id="view-title"
-            tabIndex={-1}
-            className="font-serif font-semibold text-[24px] leading-tight text-slate-900 focus:outline-none"
-          >
-            Layar Dapur & Bar
-          </h1>
-          <p className="mt-1 text-[13px] text-slate-500">
-            Tiket pesanan dari kasir per stasiun. Ketuk item saat siap; selesaikan tiket jika semua item sudah keluar.
-          </p>
-        </div>
+    <div className={embedded ? 'flex flex-col' : 'flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto'}>
+      {!embedded && (
+        <div className="pb-4 border-b border-slate-200 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div>
+            <h1
+              id="view-title"
+              tabIndex={-1}
+              className="font-display font-bold text-[24px] leading-tight text-slate-900 focus:outline-none"
+            >
+              Layar Antrean Pesanan
+            </h1>
+            <p className="mt-1 text-[13px] text-slate-500">
+              Tiket pesanan dari kasir. Ketuk item saat siap; selesaikan tiket jika semua item sudah keluar.
+            </p>
+          </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <Button
-            variant={allDayDrawerOpen ? 'default' : 'outline'}
-            aria-pressed={allDayDrawerOpen}
-            onClick={() => setAllDayDrawerOpen((v) => !v)}
-            className="xl:hidden"
-          >
-            <ListOrdered className="w-4 h-4" />
-            <span>Ringkasan Item</span>
-          </Button>
-
-          <Button
-            variant="outline"
-            disabled={recallTickets.length === 0}
-            title={
-              recallTickets.length === 0
-                ? 'Tidak ada tiket yang diselesaikan dalam 30 menit terakhir'
-                : 'Panggil ulang tiket yang baru selesai'
-            }
-            onClick={() => setRecallOpen(true)}
-          >
-            <Undo2 className="w-4 h-4" />
-            <span>Panggil Ulang</span>
-            {recallTickets.length > 0 && (
-              <Badge variant="secondary" className="tabular-nums py-0">
-                {recallTickets.length}
-              </Badge>
-            )}
-          </Button>
+          {actionControls}
         </div>
-      </div>
+      )}
 
       {!settings.kdsEnabled && (
-        <div className="mt-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[13px] flex items-center justify-between gap-3">
+        <div className={`${embedded ? '' : 'mt-4 '}mb-4 p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-[13px] flex items-center justify-between gap-3`}>
           <span>KDS saat ini dinonaktifkan di Pengaturan. Di kasir, pesanan langsung diproses tanpa pengiriman tiket dapur.</span>
           <a href="#/settings" className="font-semibold underline shrink-0 hover:text-amber-950">
             Pengaturan
@@ -207,16 +192,12 @@ export function KitchenView({
         </div>
       )}
 
-      {/* Station Filter */}
-      <div className="mt-4 shrink-0">
-        <AnimatedTabs
-          layoutId="kds-station-tabs"
-          options={stationTabOptions}
-          value={stationFilter}
-          onChange={setStationFilter}
-          className="w-full sm:w-auto"
-        />
-      </div>
+      {/* Embedded Quick Actions */}
+      {embedded && (
+        <div className="flex flex-wrap items-center justify-end gap-2 shrink-0">
+          {actionControls}
+        </div>
+      )}
 
       {/* 5-up Summary Strip */}
       <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-3 shrink-0">
@@ -293,43 +274,49 @@ export function KitchenView({
       {/* Main area: Grid + Sticky All-day rail */}
       <div className="mt-4 flex items-start gap-5">
         <div className="flex-1 min-w-0">
-          {filteredTickets.length === 0 ? (
-            <Card className="border-dashed p-12 text-center flex flex-col items-center">
-              <ChefHat className="w-8 h-8 text-slate-400" />
-              <h2 className="mt-3 font-serif font-semibold text-[20px] text-slate-900">
-                Semua Pesanan Beres
-              </h2>
-              <p className="mt-1 text-[14px] text-slate-500 max-w-sm">
-                Tiket baru akan muncul di sini begitu kasir atau pramusaji mengirim pesanan.
-              </p>
-              <Button variant="outline" onClick={onNavigateRegister} className="mt-5">
-                Buka Layar Kasir
-              </Button>
-            </Card>
+          {activeTickets.length === 0 ? (
+            hasAwaitingOrders && !hasActiveFilter ? null : (
+              <Card className="border-dashed p-12 text-center flex flex-col items-center">
+                <ChefHat className="w-8 h-8 text-slate-400" />
+                <h2 className="mt-3 font-display font-bold text-[20px] text-slate-900">
+                  {hasActiveFilter ? 'Tidak Ada Tiket Sesuai Filter' : 'Semua Pesanan Beres'}
+                </h2>
+                <p className="mt-1 text-[14px] text-slate-500 max-w-sm">
+                  {hasActiveFilter
+                    ? 'Coba ubah kata kunci pencarian atau reset filter untuk melihat antrean aktif lainnya.'
+                    : 'Tiket baru akan muncul di sini begitu kasir atau pramusaji mengirim pesanan.'}
+                </p>
+                {!hasActiveFilter && (
+                  <Button variant="outline" onClick={onNavigateRegister} className="mt-5">
+                    Buka Layar Kasir
+                  </Button>
+                )}
+              </Card>
+            )
           ) : (
-            <div className="columns-1 md:columns-2 xl:columns-3 gap-4">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4 items-start">
               <AnimatePresence initial={false}>
-                {filteredTickets.map((ticket) => (
+                {activeTickets.map((ticket) => (
                   <motion.div
                     key={ticket.id}
-                    className="inline-block w-full align-top break-inside-avoid mb-4"
-                    layout={!shouldReduceMotion}
-                    initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
+                    className="w-full"
+                    initial={shouldReduceMotion ? false : { opacity: 0, y: 8 }}
                     animate={{ opacity: 1, y: 0 }}
                     exit={
                       shouldReduceMotion
                         ? { opacity: 0 }
-                        : { opacity: 0, scale: 0.97, transition: { duration: 0.18 } }
+                        : { opacity: 0, scale: 0.98, transition: { duration: 0.12 } }
                     }
-                    transition={{ duration: shouldReduceMotion ? 0 : 0.22 }}
+                    transition={{ duration: shouldReduceMotion ? 0 : 0.15 }}
                   >
                     <KdsTicketCard
                       ticket={ticket}
                       now={now}
                       settings={settings}
-                      showStationChip={stationFilter === 'all'}
                       onToggleLine={handleToggleLine}
                       onBumpTicket={handleBumpTicket}
+                      onOpenOrderDetail={onOpenOrderDetail}
+                      onOpenInRegister={onOpenInRegister}
                     />
                   </motion.div>
                 ))}
@@ -347,20 +334,16 @@ export function KitchenView({
             <p className="py-4 text-[13px] text-slate-500">Tidak ada antrean.</p>
           ) : (
             <ul className="divide-y divide-slate-200">
-              {allDay.map((row) => {
-                const SIcon = stationMeta(row.station).icon;
-                return (
-                  <li key={row.key} className="min-h-[44px] py-2 flex items-center gap-2">
-                    <span className="w-10 font-sans font-bold text-[18px] text-slate-900 tabular-nums shrink-0">
-                      {row.count}
-                    </span>
-                    <span className="flex-1 text-[13px] font-medium text-slate-800 leading-snug">
-                      {row.name}
-                    </span>
-                    <SIcon className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                  </li>
-                );
-              })}
+              {allDay.map((row) => (
+                <li key={row.key} className="min-h-[44px] py-2 flex items-center gap-2">
+                  <span className="w-10 font-sans font-bold text-[18px] text-slate-900 tabular-nums shrink-0">
+                    {row.count}
+                  </span>
+                  <span className="flex-1 text-[13px] font-medium text-slate-800 leading-snug">
+                    {row.name}
+                  </span>
+                </li>
+              ))}
             </ul>
           )}
         </Card>
@@ -374,7 +357,7 @@ export function KitchenView({
         maxWidthClass="max-w-[380px]"
       >
         <div className="p-4 border-b border-slate-200 flex items-center justify-between">
-          <h2 id="kds-recall-title" className="font-serif font-semibold text-[18px] text-slate-900">
+          <h2 id="kds-recall-title" className="font-display font-bold text-[18px] text-slate-900">
             Baru Selesai
           </h2>
           <Button
@@ -402,7 +385,7 @@ export function KitchenView({
                       {t.orderNumber} · {t.tableNumber ? `Meja ${t.tableNumber}` : 'Bawa Pulang'}
                     </div>
                     <div className="text-[12px] text-slate-500">
-                      {stationLabel(t.station)} · Selesai {minsAgo} menit lalu
+                      Selesai {minsAgo} menit lalu
                     </div>
                   </div>
                   <Button variant="outline" size="sm" onClick={() => handleRecallTicket(t)}>

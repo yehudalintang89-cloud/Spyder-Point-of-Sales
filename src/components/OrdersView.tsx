@@ -1,47 +1,64 @@
-import { useState, useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import {
+  MenuItem,
+  ModifierGroup,
   Order,
   Operator,
+  PaymentStatus,
+  RefundRecord,
   RestaurantSettings,
   ServiceStatus,
-  PaymentStatus,
   Shift,
-  RefundRecord,
 } from '../types';
 import { formatCents, formatDateTime, formatTime } from '../storage';
 import { OrderTotals } from './OrderTotals';
+import { KitchenView } from './kitchen/KitchenView';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import {
-  Search,
+  AlertTriangle,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   Printer,
   RotateCcw,
-  XCircle,
-  ChefHat,
-  ChevronLeft,
-  ChevronRight,
-  AlertTriangle,
-  Clock,
+  Search,
+  SlidersHorizontal,
   X,
+  XCircle,
 } from 'lucide-react';
-import { AnimatedTabs, Badge, Button, Card, Dialog, Input, Select } from './ui';
+import { Badge, Button, Card, Dialog, Input, Select } from './ui';
 
 interface OrdersViewProps {
   orders: Order[];
+  menuItems: MenuItem[];
+  modifierGroups: ModifierGroup[];
   operators: Operator[];
   settings: RestaurantSettings;
   activeOperator: Operator;
   currentShift: Shift | undefined;
   onSelectOrderForRegister: (order: Order) => void;
   onUpdateOrder: (updated: Order) => void;
+  onBumpLines: (orderId: string, lineIds: string[]) => void;
+  onUnbumpLines: (orderId: string, lineIds: string[]) => void;
   onOpenReceipt: (order: Order) => void;
-  onShowToast: (msg: string, type: 'success' | 'warning' | 'error') => void;
+  onNavigateRegister: () => void;
+  onShowToast: (msg: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
-type OrderTab = 'open' | 'held' | 'closed';
+type OrderTab = 'active' | 'saved_open' | 'all';
+type SavedOpenFilter = 'all' | 'saved' | 'open';
+type AllDropdownScope = 'all_orders' | 'closed' | 'canceled' | 'unpaid';
+
+const ALL_SCOPE_LABELS: Record<AllDropdownScope, string> = {
+  all_orders: 'Semua Pesanan',
+  closed: 'Selesai / Lunas',
+  canceled: 'Dibatalkan',
+  unpaid: 'Belum Lunas',
+};
 
 const STATUS_LABELS: Record<ServiceStatus, string> = {
-  draft: 'Draf / Ditahan',
+  draft: 'Saved Bill',
   sent: 'Terkirim',
   preparing: 'Diproses',
   ready: 'Siap',
@@ -50,84 +67,158 @@ const STATUS_LABELS: Record<ServiceStatus, string> = {
   canceled: 'Dibatalkan',
 };
 
+const TYPE_FILTER_OPTIONS: Array<{ value: 'all' | 'dine_in' | 'takeaway'; label: string }> = [
+  { value: 'all', label: 'Semua' },
+  { value: 'dine_in', label: 'Makan di Tempat' },
+  { value: 'takeaway', label: 'Bawa Pulang' },
+];
+
+const SERVICE_FILTER_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'Semua' },
+  { value: 'draft', label: 'Saved Bill' },
+  { value: 'sent', label: 'Terkirim' },
+  { value: 'preparing', label: 'Diproses' },
+  { value: 'ready', label: 'Siap' },
+  { value: 'served', label: 'Disajikan' },
+  { value: 'closed', label: 'Selesai' },
+  { value: 'canceled', label: 'Dibatalkan' },
+];
+
+const PAYMENT_FILTER_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: 'all', label: 'Semua' },
+  { value: 'unpaid', label: 'Belum Bayar' },
+  { value: 'partially_paid', label: 'Bayar Sebagian' },
+  { value: 'paid', label: 'Lunas' },
+  { value: 'partially_refunded', label: 'Refund Sebagian' },
+  { value: 'refunded', label: 'Refund Penuh' },
+];
+
 export function OrdersView({
   orders,
+  menuItems,
+  modifierGroups,
   operators: _operators,
   settings,
   activeOperator,
   currentShift,
   onSelectOrderForRegister,
   onUpdateOrder,
+  onBumpLines,
+  onUnbumpLines,
   onOpenReceipt,
+  onNavigateRegister,
   onShowToast,
 }: OrdersViewProps) {
   const shouldReduceMotion = useReducedMotion();
-  const [activeTab, setActiveTab] = useState<OrderTab>('open');
-  const [showPrepList, setShowPrepList] = useState(false);
+  const [activeTab, setActiveTab] = useState<OrderTab>('active');
+  const [savedOpenFilter, setSavedOpenFilter] = useState<SavedOpenFilter>('all');
+  const [allScope, setAllScope] = useState<AllDropdownScope>('all_orders');
+  const [allDropdownOpen, setAllDropdownOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [typeFilter, setTypeFilter] = useState<'all' | 'dine_in' | 'takeaway'>('all');
   const [serviceStatusFilter, setServiceStatusFilter] = useState<string>('all');
   const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>('all');
-  const [operatorFilter] = useState<string>('all');
+  const [isFilterOpen, setIsFilterOpen] = useState(false);
+
+  const activeFilterCount =
+    (typeFilter !== 'all' ? 1 : 0) +
+    (serviceStatusFilter !== 'all' ? 1 : 0) +
+    (paymentStatusFilter !== 'all' ? 1 : 0);
+
+  const handleResetFilters = () => {
+    setTypeFilter('all');
+    setServiceStatusFilter('all');
+    setPaymentStatusFilter('all');
+    setCurrentPage(1);
+  };
 
   const [currentPage, setCurrentPage] = useState(1);
   const rowsPerPage = 25;
 
-  const [selectedOrder, setSelectedOrder] = useState<Order | null>(null);
+  const [selectedOrderId, setSelectedOrderId] = useState<string | null>(null);
+  const selectedOrder = useMemo(
+    () => (selectedOrderId ? orders.find((o) => o.id === selectedOrderId) || null : null),
+    [orders, selectedOrderId]
+  );
 
   const [isRefundModalOpen, setIsRefundModalOpen] = useState(false);
   const [refundAmountInput, setRefundAmountInput] = useState('');
   const [refundMethod, setRefundMethod] = useState<'cash' | 'card_demo'>('card_demo');
   const [refundReason, setRefundReason] = useState('');
-
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
 
-  const openCount = useMemo(
+  // Active Orders = orders currently being processed (sent / preparing / ready / served)
+  const activeProcessingOrders = useMemo(
     () =>
       orders.filter(
         (o) =>
           o.serviceStatus !== 'closed' &&
           o.serviceStatus !== 'canceled' &&
           o.serviceStatus !== 'draft'
-      ).length,
+      ),
     [orders]
   );
 
-  const heldCount = useMemo(
+  // Saved Bill (draft) & Open Bill (unpaid / partially paid non-closed orders)
+  const savedOnlyCount = useMemo(
     () => orders.filter((o) => o.serviceStatus === 'draft').length,
     [orders]
   );
 
-  const closedCount = useMemo(
+  const openUnpaidOnlyCount = useMemo(
     () =>
       orders.filter(
-        (o) => o.serviceStatus === 'closed' || o.serviceStatus === 'canceled'
+        (o) =>
+          o.serviceStatus !== 'closed' &&
+          o.serviceStatus !== 'canceled' &&
+          o.serviceStatus !== 'draft' &&
+          (o.paymentStatus === 'unpaid' || o.paymentStatus === 'partially_paid')
       ).length,
     [orders]
   );
 
+  const savedOpenOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          o.serviceStatus === 'draft' ||
+          (o.serviceStatus !== 'closed' &&
+            o.serviceStatus !== 'canceled' &&
+            (o.paymentStatus === 'unpaid' || o.paymentStatus === 'partially_paid'))
+      ),
+    [orders]
+  );
+
   const tabFilteredOrders = useMemo(() => {
-    return orders.filter((order) => {
-      if (activeTab === 'open') {
-        return (
-          order.serviceStatus !== 'closed' &&
-          order.serviceStatus !== 'canceled' &&
-          order.serviceStatus !== 'draft'
-        );
+    if (activeTab === 'active') {
+      return activeProcessingOrders;
+    }
+    if (activeTab === 'saved_open') {
+      if (savedOpenFilter === 'saved') {
+        return savedOpenOrders.filter((o) => o.serviceStatus === 'draft');
       }
-      if (activeTab === 'held') {
-        return order.serviceStatus === 'draft';
+      if (savedOpenFilter === 'open') {
+        return savedOpenOrders.filter((o) => o.serviceStatus !== 'draft');
       }
-      if (activeTab === 'closed') {
-        return (
-          order.serviceStatus === 'closed' ||
-          order.serviceStatus === 'canceled'
-        );
-      }
-      return true;
-    });
-  }, [orders, activeTab]);
+      return savedOpenOrders;
+    }
+    // activeTab === 'all'
+    if (allScope === 'closed') {
+      return orders.filter((o) => o.serviceStatus === 'closed');
+    }
+    if (allScope === 'canceled') {
+      return orders.filter((o) => o.serviceStatus === 'canceled');
+    }
+    if (allScope === 'unpaid') {
+      return orders.filter(
+        (o) =>
+          o.serviceStatus !== 'canceled' &&
+          (o.paymentStatus === 'unpaid' || o.paymentStatus === 'partially_paid')
+      );
+    }
+    return orders;
+  }, [activeTab, activeProcessingOrders, savedOpenOrders, savedOpenFilter, orders, allScope]);
 
   const filteredOrders = useMemo(() => {
     return tabFilteredOrders
@@ -148,67 +239,28 @@ export function OrdersView({
           return false;
         if (paymentStatusFilter !== 'all' && order.paymentStatus !== paymentStatusFilter)
           return false;
-        if (operatorFilter !== 'all' && order.operatorId !== operatorFilter) return false;
 
         return true;
       })
       .sort((a, b) => new Date(b.openedAt).getTime() - new Date(a.openedAt).getTime());
-  }, [
-    tabFilteredOrders,
-    searchQuery,
-    typeFilter,
-    serviceStatusFilter,
-    paymentStatusFilter,
-    operatorFilter,
-  ]);
+  }, [tabFilteredOrders, searchQuery, typeFilter, serviceStatusFilter, paymentStatusFilter]);
+
+  // Orders already done with kitchen/bar prep or awaiting settlement (shown below KDS in Active tab)
+  const awaitingSettlementActiveOrders = useMemo(
+    () =>
+      (activeTab === 'active' ? filteredOrders : activeProcessingOrders).filter((o) => {
+        const activeLines = o.lines.filter((l) => !l.voided && l.sent);
+        const hasPendingKitchenItem = activeLines.some((l) => l.bumpedAt === null);
+        return !hasPendingKitchenItem;
+      }),
+    [activeTab, filteredOrders, activeProcessingOrders]
+  );
 
   const totalPages = Math.max(1, Math.ceil(filteredOrders.length / rowsPerPage));
   const paginatedOrders = useMemo(() => {
     const start = (currentPage - 1) * rowsPerPage;
     return filteredOrders.slice(start, start + rowsPerPage);
   }, [filteredOrders, currentPage, rowsPerPage]);
-
-  const prepOrders = useMemo(() => {
-    return orders
-      .filter(
-        (o) =>
-          o.serviceStatus === 'sent' ||
-          o.serviceStatus === 'preparing' ||
-          o.serviceStatus === 'ready'
-      )
-      .sort((a, b) => new Date(a.openedAt).getTime() - new Date(b.openedAt).getTime());
-  }, [orders]);
-
-  const handleAdvanceServiceState = (order: Order, nextState: ServiceStatus) => {
-    const now = new Date().toISOString();
-    const actionDesc =
-      nextState === 'preparing'
-        ? 'Bar / dapur mulai memproses pesanan'
-        : nextState === 'ready'
-        ? 'Pesanan siap disajikan'
-        : nextState === 'served'
-        ? 'Pesanan sudah diantar ke meja / tamu'
-        : `Status layanan diubah menjadi ${STATUS_LABELS[nextState]}`;
-
-    const updated: Order = {
-      ...order,
-      serviceStatus: nextState,
-      timeline: [
-        ...order.timeline,
-        {
-          timestamp: now,
-          description: actionDesc,
-          operatorName: activeOperator.name,
-        },
-      ],
-    };
-
-    onUpdateOrder(updated);
-    if (selectedOrder && selectedOrder.id === order.id) {
-      setSelectedOrder(updated);
-    }
-    onShowToast(`Pesanan ${order.orderNumber}: ${STATUS_LABELS[nextState]}`, 'success');
-  };
 
   const handleOpenRefundModal = (order: Order) => {
     const remainingRefundableCents = order.amountPaidCents - order.refundedAmountCents;
@@ -276,7 +328,6 @@ export function OrdersView({
     };
 
     onUpdateOrder(updated);
-    setSelectedOrder(updated);
     setIsRefundModalOpen(false);
     onShowToast(`Refund sebesar ${formatCents(parsedAmountCents)} dicatat`, 'success');
   };
@@ -284,7 +335,10 @@ export function OrdersView({
   const handleCancelOrder = () => {
     if (!selectedOrder) return;
     if (selectedOrder.amountPaidCents > 0) {
-      onShowToast('Pesanan yang sudah dibayar tidak dapat dibatalkan langsung. Gunakan Catat Refund.', 'error');
+      onShowToast(
+        'Pesanan yang sudah dibayar tidak dapat dibatalkan langsung. Gunakan Catat Refund.',
+        'error'
+      );
       return;
     }
 
@@ -304,7 +358,6 @@ export function OrdersView({
     };
 
     onUpdateOrder(updated);
-    setSelectedOrder(updated);
     setIsCancelConfirmOpen(false);
     onShowToast(`Pesanan ${selectedOrder.orderNumber} dibatalkan`, 'warning');
   };
@@ -312,7 +365,7 @@ export function OrdersView({
   const renderStatusBadge = (status: ServiceStatus) => {
     switch (status) {
       case 'draft':
-        return <Badge variant="warning">Draf / Ditahan</Badge>;
+        return <Badge variant="warning">Saved Bill</Badge>;
       case 'sent':
         return <Badge variant="info">Terkirim</Badge>;
       case 'preparing':
@@ -343,330 +396,437 @@ export function OrdersView({
     }
   };
 
+  const showOrdersTable = activeTab !== 'active';
+
   return (
-    <div className="flex-1 flex flex-col p-4 lg:p-6 max-w-[1440px] w-full mx-auto overflow-y-auto">
-      {/* Title & Primary Actions Row */}
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 pb-4 border-b border-slate-200">
+    <div className="flex-1 min-h-0 w-full overflow-y-auto">
+      <div className="p-4 lg:p-6 max-w-[1440px] w-full mx-auto flex flex-col">
+      {/* Header (Desktop only, consistent across all tabs) */}
+      <div className="hidden lg:flex justify-between items-center gap-3 pb-4 border-b border-slate-200 shrink-0">
         <div>
-          <h1 id="view-title" tabIndex={-1} className="text-[24px] font-semibold text-slate-900 leading-tight focus:outline-none">
-            Daftar Pesanan
+          <h1
+            id="view-title"
+            tabIndex={-1}
+            className="font-display font-bold text-[24px] text-slate-900 leading-tight focus:outline-none"
+          >
+            Orders
           </h1>
           <p className="text-[13px] text-slate-500 mt-0.5">
-            Pantau pesanan shift aktif, tiket meja, draf tersimpan, dan riwayat transaksi
+            Pantau antrean pesanan aktif, kelola saved / open bill, dan riwayat transaksi
           </p>
         </div>
-
-        <div className="flex items-center gap-2">
-          {activeTab === 'open' && (
-            <Button
-              variant={showPrepList ? 'default' : 'outline'}
-              onClick={() => setShowPrepList(!showPrepList)}
-            >
-              <ChefHat className="w-4 h-4" />
-              {showPrepList ? 'Sembunyikan Antrean Dapur' : 'Lihat Antrean Dapur'}
-            </Button>
-          )}
-        </div>
       </div>
 
-      {/* Preparation List Panel */}
-      <AnimatePresence>
-        {showPrepList && activeTab === 'open' && (
-          <motion.div
-            initial={shouldReduceMotion ? false : { opacity: 0, height: 0 }}
-            animate={{ opacity: 1, height: 'auto' }}
-            exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, height: 0 }}
-            transition={{ duration: 0.2 }}
-            className="overflow-hidden"
-          >
-            <Card className="my-4 p-4 flex flex-col gap-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 border-b border-slate-200 pb-3">
-                <div className="flex items-center gap-2">
-                  <ChefHat className="w-5 h-5 text-slate-900 shrink-0" />
-                  <h2 className="font-semibold text-[16px] sm:text-[17px] text-slate-900">
-                    Antrean Pembuatan Dapur & Bar ({prepOrders.length})
-                  </h2>
-                </div>
-                <span className="text-[12px] text-slate-500">
-                  Diurutkan dari pesanan paling awal
-                </span>
-              </div>
-
-              {prepOrders.length === 0 ? (
-                <p className="text-[14px] text-slate-500 py-4 text-center">
-                  Tidak ada pesanan di antrean dapur/bar saat ini.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-                  {prepOrders.map((order) => {
-                    const unvoidedLines = order.lines.filter((l) => !l.voided);
-                    return (
-                      <div
-                        key={order.id}
-                        className="p-3.5 rounded-xl border border-slate-200 bg-slate-50 flex flex-col justify-between gap-3 text-[13px]"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between pb-2 border-b border-slate-200">
-                            <span className="font-bold text-[15px] text-slate-900">
-                              {order.orderNumber}
-                            </span>
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-semibold text-slate-500">
-                                {order.type === 'dine_in' ? `Meja ${order.tableNumber}` : 'Bawa Pulang'}
-                              </span>
-                              {renderStatusBadge(order.serviceStatus)}
-                            </div>
-                          </div>
-
-                          <div className="text-[11px] text-slate-500 flex items-center gap-1 mt-1.5 mb-2">
-                            <Clock className="w-3 h-3" />
-                            <span>Dibuka: {formatTime(order.openedAt)}</span>
-                          </div>
-
-                          <div className="flex flex-col gap-1.5 pt-1">
-                            {unvoidedLines.map((line) => (
-                              <div key={line.id} className="leading-tight">
-                                <span className="font-bold text-slate-900">
-                                  {line.quantity}x {line.nameSnapshot}
-                                </span>
-                                {line.selectedModifiers.map((m, idx) => (
-                                  <span key={idx} className="block text-[11px] text-slate-500 pl-3">
-                                    • {m.optionName}
-                                  </span>
-                                ))}
-                                {line.lineNote && (
-                                  <span className="block text-[11px] text-emerald-700 italic pl-3">
-                                    "{line.lineNote}"
-                                  </span>
-                                )}
-                              </div>
-                            ))}
-                          </div>
-
-                          {order.prepNote && (
-                            <div className="mt-2.5 p-2 rounded-lg bg-amber-50 border border-amber-200 text-[12px] text-amber-800 font-medium">
-                              Catatan: {order.prepNote}
-                            </div>
-                          )}
-                        </div>
-
-                        <div className="pt-2 border-t border-slate-200 flex items-center justify-between gap-2">
-                          <Button variant="ghost" size="sm" onClick={() => setSelectedOrder(order)}>
-                            Detail
-                          </Button>
-
-                          {order.serviceStatus === 'sent' && (
-                            <Button size="sm" onClick={() => handleAdvanceServiceState(order, 'preparing')}>
-                              Mulai Proses
-                            </Button>
-                          )}
-
-                          {order.serviceStatus === 'preparing' && (
-                            <Button size="sm" onClick={() => handleAdvanceServiceState(order, 'ready')}>
-                              Tandai Siap
-                            </Button>
-                          )}
-
-                          {order.serviceStatus === 'ready' && (
-                            <Button variant="success" size="sm" onClick={() => handleAdvanceServiceState(order, 'served')}>
-                              Tandai Disajikan
-                            </Button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </Card>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* Tabs */}
-      <div className="my-4">
-        <AnimatedTabs
-          layoutId="orders-status-tabs"
-          variant="underline"
-          value={activeTab}
-          onChange={(tab) => {
-            setActiveTab(tab);
-            setCurrentPage(1);
-          }}
-          options={[
-            {
-              id: 'open',
-              label: 'Pesanan Aktif',
-              badge: <Badge variant="secondary" className="tabular-nums py-0">{openCount}</Badge>,
-            },
-            {
-              id: 'held',
-              label: 'Draf Tersimpan',
-              badge: <Badge variant="secondary" className="tabular-nums py-0">{heldCount}</Badge>,
-            },
-            {
-              id: 'closed',
-              label: 'Riwayat / Selesai',
-              badge: <Badge variant="secondary" className="tabular-nums py-0">{closedCount}</Badge>,
-            },
-          ]}
-        />
-      </div>
-
-      {/* Filter Toolbar */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-2.5 mb-4">
-        <div className="relative md:col-span-2">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-          <Input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => {
-              setSearchQuery(e.target.value);
+      {/* Main 3 Tabs: Active Order | Saved Bill / Open Bill | Semua ⌄ */}
+      <div className="mt-0 mb-3 lg:my-4 relative z-20 shrink-0">
+        <div className="flex items-center gap-1 border-b border-slate-200 overflow-x-auto no-scrollbar">
+          {/* Tab 1: Active Order */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('active');
+              setAllDropdownOpen(false);
               setCurrentPage(1);
             }}
-            placeholder="Cari nomor pesanan, meja, atau nama tamu..."
-            className="pl-9"
-          />
+            aria-pressed={activeTab === 'active'}
+            className={`relative h-11 px-3.5 sm:px-4 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-2 transition-colors cursor-pointer rounded-t-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 ${
+              activeTab === 'active' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span>Active Order</span>
+            <Badge variant="secondary" className="tabular-nums py-0">
+              {activeProcessingOrders.length}
+            </Badge>
+            {activeTab === 'active' && (
+              <motion.span
+                layoutId="orders-main-tabs"
+                transition={
+                  shouldReduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.13, ease: [0.22, 1, 0.36, 1] }
+                }
+                className="absolute bottom-0 left-0 right-0 h-0.5 bg-slate-900 rounded-full"
+              />
+            )}
+          </button>
+
+          {/* Tab 2: Saved Bill / Open Bill */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('saved_open');
+              setAllDropdownOpen(false);
+              setCurrentPage(1);
+            }}
+            aria-pressed={activeTab === 'saved_open'}
+            className={`relative h-11 px-3.5 sm:px-4 text-xs sm:text-sm font-semibold whitespace-nowrap shrink-0 flex items-center gap-2 transition-colors cursor-pointer rounded-t-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 ${
+              activeTab === 'saved_open' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <span>Saved Bill / Open Bill</span>
+            <Badge variant="secondary" className="tabular-nums py-0">
+              {savedOpenOrders.length}
+            </Badge>
+            {activeTab === 'saved_open' && (
+              <motion.span
+                layoutId="orders-main-tabs"
+                transition={
+                  shouldReduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.13, ease: [0.22, 1, 0.36, 1] }
+                }
+                className="absolute bottom-0 left-0 right-0 h-0.5 bg-slate-900 rounded-full"
+              />
+            )}
+          </button>
+
+          {/* Tab 3: Semua ⌄ with dropdown filter */}
+          <div className="relative shrink-0 flex items-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (activeTab !== 'all') {
+                  setActiveTab('all');
+                  setCurrentPage(1);
+                  setAllDropdownOpen(false);
+                } else {
+                  setAllDropdownOpen((v) => !v);
+                }
+              }}
+              aria-pressed={activeTab === 'all'}
+              className={`h-11 pl-3.5 sm:pl-4 pr-1.5 text-xs sm:text-sm font-semibold whitespace-nowrap flex items-center gap-2 transition-colors cursor-pointer rounded-tl-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 ${
+                activeTab === 'all' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <span>
+                {activeTab === 'all' && allScope !== 'all_orders'
+                  ? `Semua · ${ALL_SCOPE_LABELS[allScope]}`
+                  : 'Semua'}
+              </span>
+              <Badge variant="secondary" className="tabular-nums py-0">
+                {orders.length}
+              </Badge>
+            </button>
+            <button
+              type="button"
+              aria-label="Filter daftar Semua"
+              aria-expanded={activeTab === 'all' && allDropdownOpen}
+              aria-haspopup="menu"
+              onClick={() => {
+                setActiveTab('all');
+                setAllDropdownOpen((v) => !v);
+              }}
+              className={`h-11 px-2 flex items-center justify-center rounded-tr-md transition-colors cursor-pointer hover:bg-slate-100/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 ${
+                activeTab === 'all' ? 'text-slate-900' : 'text-slate-500 hover:text-slate-800'
+              }`}
+            >
+              <ChevronDown
+                className={`w-4 h-4 transition-transform duration-150 ${
+                  allDropdownOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {activeTab === 'all' && (
+              <motion.span
+                layoutId="orders-main-tabs"
+                transition={
+                  shouldReduceMotion
+                    ? { duration: 0 }
+                    : { duration: 0.13, ease: [0.22, 1, 0.36, 1] }
+                }
+                className="pointer-events-none absolute bottom-0 left-0 right-0 h-0.5 bg-slate-900 rounded-full"
+              />
+            )}
+          </div>
         </div>
 
-        <Select
-          value={typeFilter}
-          onChange={(e) => {
-            setTypeFilter(e.target.value as 'all' | 'dine_in' | 'takeaway');
-            setCurrentPage(1);
-          }}
-        >
-          <option value="all">Semua Tipe Layanan</option>
-          <option value="dine_in">Makan di Tempat</option>
-          <option value="takeaway">Bawa Pulang</option>
-        </Select>
-
-        <Select
-          value={serviceStatusFilter}
-          onChange={(e) => {
-            setServiceStatusFilter(e.target.value);
-            setCurrentPage(1);
-          }}
-        >
-          <option value="all">Semua Status Layanan</option>
-          <option value="draft">Draf / Ditahan</option>
-          <option value="sent">Terkirim</option>
-          <option value="preparing">Diproses</option>
-          <option value="ready">Siap</option>
-          <option value="served">Disajikan</option>
-          <option value="closed">Selesai</option>
-          <option value="canceled">Dibatalkan</option>
-        </Select>
-
-        <Select
-          value={paymentStatusFilter}
-          onChange={(e) => {
-            setPaymentStatusFilter(e.target.value);
-            setCurrentPage(1);
-          }}
-        >
-          <option value="all">Semua Status Bayar</option>
-          <option value="unpaid">Belum Bayar</option>
-          <option value="partially_paid">Bayar Sebagian</option>
-          <option value="paid">Lunas</option>
-          <option value="partially_refunded">Refund Sebagian</option>
-          <option value="refunded">Refund Penuh</option>
-        </Select>
+        <AnimatePresence>
+          {allDropdownOpen && (
+            <>
+              <div
+                className="fixed inset-0 z-20"
+                onClick={() => setAllDropdownOpen(false)}
+              />
+              <motion.div
+                role="menu"
+                initial={shouldReduceMotion ? false : { opacity: 0, y: -4 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={shouldReduceMotion ? undefined : { opacity: 0, y: -4 }}
+                transition={{ duration: 0.12 }}
+                className="absolute right-0 sm:left-[340px] sm:right-auto top-full mt-1.5 w-52 bg-white rounded-xl border border-slate-200 shadow-xl py-1 z-30"
+              >
+                {(Object.keys(ALL_SCOPE_LABELS) as AllDropdownScope[]).map((scopeKey) => {
+                  const isScopeSelected = allScope === scopeKey;
+                  return (
+                    <button
+                      key={scopeKey}
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={isScopeSelected}
+                      onClick={() => {
+                        setActiveTab('all');
+                        setAllScope(scopeKey);
+                        setAllDropdownOpen(false);
+                        setCurrentPage(1);
+                      }}
+                      className={`w-full min-h-[42px] px-3.5 py-2 text-left text-[13px] flex items-center justify-between transition-colors cursor-pointer hover:bg-slate-50 ${
+                        isScopeSelected
+                          ? 'bg-slate-100 font-semibold text-slate-900'
+                          : 'text-slate-700'
+                      }`}
+                    >
+                      <span>{ALL_SCOPE_LABELS[scopeKey]}</span>
+                      {isScopeSelected && (
+                        <span className="w-2 h-2 rounded-full bg-slate-900" />
+                      )}
+                    </button>
+                  );
+                })}
+              </motion.div>
+            </>
+          )}
+        </AnimatePresence>
       </div>
 
-      {/* Orders Data Table & Mobile Cards */}
-      <Card className="overflow-hidden flex flex-col">
-        {/* Mobile Card List */}
-        <div className="md:hidden divide-y divide-slate-200">
-          {paginatedOrders.length === 0 ? (
-            <div className="p-8 text-center text-[13px] text-slate-500">
-              Tidak ada pesanan yang sesuai filter.
-            </div>
-          ) : (
-            paginatedOrders.map((order) => {
-              const itemCount = order.lines
-                .filter((l) => !l.voided)
-                .reduce((sum, l) => sum + l.quantity, 0);
+      {/* Unified Search + Single Filter Button Toolbar (Same position across all 3 tabs) */}
+      <div className="flex flex-col gap-2.5 mb-3 shrink-0">
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => {
+                setSearchQuery(e.target.value);
+                setCurrentPage(1);
+              }}
+              placeholder="Cari nomor pesanan, meja, atau nama tamu..."
+              className="pl-9 pr-8"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  setCurrentPage(1);
+                }}
+                aria-label="Hapus pencarian"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded-full flex items-center justify-center text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
 
-              return (
-                <div key={order.id} className="p-3.5 flex flex-col gap-2.5">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-[15px] tabular-nums text-slate-900">
-                          {order.orderNumber}
-                        </span>
-                        <span className="text-[12px] font-medium text-slate-500">
-                          · {order.type === 'dine_in' ? `Meja ${order.tableNumber ?? '-'}` : 'Bawa Pulang'}
-                        </span>
-                      </div>
-                      <div className="text-[12px] text-slate-500 mt-0.5 tabular-nums">
-                        {formatDateTime(order.openedAt)} · {order.customerName || `${order.guestCount} tamu`} · {itemCount} item
-                      </div>
-                    </div>
-                    <span className="font-bold text-[15px] tabular-nums text-slate-900 shrink-0">
-                      {formatCents(order.totalDueCents)}
-                    </span>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {renderStatusBadge(order.serviceStatus)}
-                    {renderPaymentBadge(order.paymentStatus)}
-                    <span className="text-[11px] text-slate-500 ml-auto">
-                      {order.operatorName}
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-2 pt-1">
-                    {order.serviceStatus !== 'closed' &&
-                      order.serviceStatus !== 'canceled' && (
-                        <Button
-                          size="sm"
-                          onClick={() => onSelectOrderForRegister(order)}
-                          className="flex-1"
-                        >
-                          Buka di Kasir
-                        </Button>
-                      )}
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => setSelectedOrder(order)}
-                      className="flex-1"
-                    >
-                      Detail
-                    </Button>
-                  </div>
-                </div>
-              );
-            })
-          )}
+          <Button
+            type="button"
+            variant={activeFilterCount > 0 ? 'default' : 'outline'}
+            onClick={() => setIsFilterOpen(true)}
+            aria-expanded={isFilterOpen}
+            aria-haspopup="dialog"
+            className="shrink-0 gap-2"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+            <span>Filter</span>
+            {activeFilterCount > 0 && (
+              <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-white text-slate-900 text-[11px] font-bold tabular-nums inline-flex items-center justify-center">
+                {activeFilterCount}
+              </span>
+            )}
+          </Button>
         </div>
 
-        {/* Tablet & Desktop Table */}
-        <div className="hidden md:block overflow-x-auto">
-          <table className="w-full min-w-[840px] text-left text-[14px] border-collapse">
-            <thead>
-              <tr className="border-b border-slate-200 bg-slate-50 text-[12px] font-semibold text-slate-500 uppercase tracking-wider">
-                <th className="p-3.5">No. Pesanan</th>
-                <th className="p-3.5">Dibuka</th>
-                <th className="p-3.5">Tipe / Meja</th>
-                <th className="p-3.5">Tamu / Pelanggan</th>
-                <th className="p-3.5 text-center">Item</th>
-                <th className="p-3.5">Status Layanan</th>
-                <th className="p-3.5">Status Bayar</th>
-                <th className="p-3.5 text-right">Total Tagihan</th>
-                <th className="p-3.5">Operator</th>
-                <th className="p-3.5 text-right">Aksi</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200">
+        {activeFilterCount > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {typeFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTypeFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <span>
+                  Layanan:{' '}
+                  {TYPE_FILTER_OPTIONS.find((o) => o.value === typeFilter)?.label}
+                </span>
+                <X className="w-3 h-3 text-slate-500" />
+              </button>
+            )}
+            {serviceStatusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServiceStatusFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <span>
+                  Status:{' '}
+                  {SERVICE_FILTER_OPTIONS.find((o) => o.value === serviceStatusFilter)?.label}
+                </span>
+                <X className="w-3 h-3 text-slate-500" />
+              </button>
+            )}
+            {paymentStatusFilter !== 'all' && (
+              <button
+                type="button"
+                onClick={() => {
+                  setPaymentStatusFilter('all');
+                  setCurrentPage(1);
+                }}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors cursor-pointer"
+              >
+                <span>
+                  Bayar:{' '}
+                  {PAYMENT_FILTER_OPTIONS.find((o) => o.value === paymentStatusFilter)?.label}
+                </span>
+                <X className="w-3 h-3 text-slate-500" />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleResetFilters}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 px-2 py-1 cursor-pointer"
+            >
+              Reset
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* TAB 1: Unified Active Order (Queue + Order Info & Kasir actions in one) */}
+      {activeTab === 'active' && (
+        <div className="flex flex-col gap-5">
+          <KitchenView
+            embedded
+            orders={filteredOrders}
+            recallSourceOrders={orders}
+            hasActiveFilter={Boolean(searchQuery.trim() || activeFilterCount > 0)}
+            hasAwaitingOrders={awaitingSettlementActiveOrders.length > 0}
+            menuItems={menuItems}
+            modifierGroups={modifierGroups}
+            settings={settings}
+            onBumpLines={onBumpLines}
+            onUnbumpLines={onUnbumpLines}
+            onOpenOrderDetail={(orderId) => setSelectedOrderId(orderId)}
+            onOpenInRegister={(orderId) => {
+              const target = orders.find((o) => o.id === orderId);
+              if (target) onSelectOrderForRegister(target);
+            }}
+            onShowToast={onShowToast}
+            onNavigateRegister={onNavigateRegister}
+          />
+
+          {awaitingSettlementActiveOrders.length > 0 && (
+            <Card className="p-4 flex flex-col gap-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h2 className="font-display font-bold text-base text-slate-900">
+                    Open Bill Siap / Menunggu Pembayaran ({awaitingSettlementActiveOrders.length})
+                  </h2>
+                  <p className="text-xs text-slate-500">
+                    Semua item sudah selesai disiapkan; pesanan Open Bill menunggu pelunasan di kasir.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {awaitingSettlementActiveOrders.map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-3 rounded-xl border border-slate-200 bg-slate-50/70 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="font-bold text-sm text-slate-900 tabular-nums">
+                          {ord.orderNumber}
+                        </span>
+                        <span className="text-xs text-slate-500">
+                          · {ord.type === 'dine_in' ? `Meja ${ord.tableNumber ?? '-'}` : 'Bawa Pulang'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 mt-1 flex-wrap">
+                        {renderStatusBadge(ord.serviceStatus)}
+                        {renderPaymentBadge(ord.paymentStatus)}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col items-end gap-1.5 shrink-0">
+                      <span className="font-bold text-sm text-slate-900 tabular-nums">
+                        {formatCents(ord.totalDueCents)}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setSelectedOrderId(ord.id)}
+                          className="h-8 px-2.5 text-xs bg-white"
+                        >
+                          Detail
+                        </Button>
+                        <Button
+                          size="sm"
+                          onClick={() => onSelectOrderForRegister(ord)}
+                          className="h-8 px-2.5 text-xs"
+                        >
+                          Kasir
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2 (SAVED/OPEN BILL) & TAB 3 (SEMUA) */}
+      {showOrdersTable && (
+        <>
+          {/* Saved Bill / Open Bill quick sub-filter pills */}
+          {activeTab === 'saved_open' && (
+            <div className="flex flex-wrap items-center gap-2 mb-3">
+              {[
+                { id: 'all' as const, label: 'Semua', count: savedOpenOrders.length },
+                { id: 'saved' as const, label: 'Saved Bill (Draf)', count: savedOnlyCount },
+                { id: 'open' as const, label: 'Open Bill (Belum Lunas)', count: openUnpaidOnlyCount },
+              ].map((pill) => {
+                const isSel = savedOpenFilter === pill.id;
+                return (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => {
+                      setSavedOpenFilter(pill.id);
+                      setCurrentPage(1);
+                    }}
+                    className={`h-9 px-3.5 rounded-xl text-xs font-semibold border transition-colors inline-flex items-center gap-1.5 cursor-pointer ${
+                      isSel
+                        ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    <span>{pill.label}</span>
+                    <span className="tabular-nums opacity-75">({pill.count})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Orders Data Table & Mobile Cards */}
+          <Card className="overflow-hidden flex flex-col shrink-0">
+            {/* Mobile Card List */}
+            <div className="md:hidden divide-y divide-slate-200">
               {paginatedOrders.length === 0 ? (
-                <tr>
-                  <td colSpan={10} className="p-8 text-center text-slate-500">
-                    Tidak ada pesanan yang sesuai filter.
-                  </td>
-                </tr>
+                <div className="p-8 text-center text-[13px] text-slate-500">
+                  Tidak ada pesanan yang sesuai filter.
+                </div>
               ) : (
                 paginatedOrders.map((order) => {
                   const itemCount = order.lines
@@ -674,115 +834,206 @@ export function OrdersView({
                     .reduce((sum, l) => sum + l.quantity, 0);
 
                   return (
-                    <tr
-                      key={order.id}
-                      className="hover:bg-slate-50/80 transition-colors h-[56px]"
-                    >
-                      <td className="p-3.5 font-bold tabular-nums text-slate-900">
-                        {order.orderNumber}
-                      </td>
-                      <td className="p-3.5 text-[13px] text-slate-500 tabular-nums">
-                        {formatDateTime(order.openedAt)}
-                      </td>
-                      <td className="p-3.5 font-medium text-slate-900">
-                        {order.type === 'dine_in'
-                          ? `Meja ${order.tableNumber ?? '-'}`
-                          : 'Bawa Pulang'}
-                      </td>
-                      <td className="p-3.5 text-[13px]">
-                        {order.customerName ? (
-                          <span className="font-medium text-slate-900">
-                            {order.customerName}
-                          </span>
-                        ) : (
-                          <span className="text-slate-500">
-                            {order.guestCount} tamu
-                          </span>
-                        )}
-                      </td>
-                      <td className="p-3.5 text-center tabular-nums font-semibold">
-                        {itemCount}
-                      </td>
-                      <td className="p-3.5">{renderStatusBadge(order.serviceStatus)}</td>
-                      <td className="p-3.5">{renderPaymentBadge(order.paymentStatus)}</td>
-                      <td className="p-3.5 text-right font-bold tabular-nums text-slate-900">
-                        {formatCents(order.totalDueCents)}
-                      </td>
-                      <td className="p-3.5 text-[13px] text-slate-500">
-                        {order.operatorName}
-                      </td>
-                      <td className="p-3.5 text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          {order.serviceStatus !== 'closed' &&
-                            order.serviceStatus !== 'canceled' && (
-                              <Button
-                                variant="secondary"
-                                size="sm"
-                                onClick={() => onSelectOrderForRegister(order)}
-                                title="Buka pesanan ini di layar Kasir"
-                              >
-                                Buka di Kasir
-                              </Button>
-                            )}
-
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => setSelectedOrder(order)}
-                            title="Lihat rincian struk & riwayat audit"
-                          >
-                            Detail
-                          </Button>
+                    <div key={order.id} className="p-3.5 flex flex-col gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <span className="font-bold text-[15px] tabular-nums text-slate-900">
+                              {order.orderNumber}
+                            </span>
+                            <span className="text-[12px] font-medium text-slate-500">
+                              ·{' '}
+                              {order.type === 'dine_in'
+                                ? `Meja ${order.tableNumber ?? '-'}`
+                                : 'Bawa Pulang'}
+                            </span>
+                          </div>
+                          <div className="text-[12px] text-slate-500 mt-0.5 tabular-nums">
+                            {formatDateTime(order.openedAt)} ·{' '}
+                            {order.customerName || `${order.guestCount} tamu`} · {itemCount} item
+                          </div>
                         </div>
-                      </td>
-                    </tr>
+                        <span className="font-bold text-[15px] tabular-nums text-slate-900 shrink-0">
+                          {formatCents(order.totalDueCents)}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {renderStatusBadge(order.serviceStatus)}
+                        {renderPaymentBadge(order.paymentStatus)}
+                        <span className="text-[11px] text-slate-500 ml-auto">
+                          {order.operatorName}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-1">
+                        {order.serviceStatus !== 'closed' &&
+                          order.serviceStatus !== 'canceled' && (
+                            <Button
+                              size="sm"
+                              onClick={() => onSelectOrderForRegister(order)}
+                              className="flex-1"
+                            >
+                              Buka di Kasir
+                            </Button>
+                          )}
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          onClick={() => setSelectedOrderId(order.id)}
+                          className="flex-1"
+                        >
+                          Detail
+                        </Button>
+                      </div>
+                    </div>
                   );
                 })
               )}
-            </tbody>
-          </table>
-        </div>
+            </div>
 
-        {/* Pagination Controls */}
-        <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-2 text-[13px] text-slate-500">
-          <span>
-            Menampilkan {filteredOrders.length === 0 ? 0 : (currentPage - 1) * rowsPerPage + 1} –{' '}
-            {Math.min(currentPage * rowsPerPage, filteredOrders.length)} dari{' '}
-            {filteredOrders.length} pesanan
-          </span>
+            {/* Tablet & Desktop Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full min-w-[840px] text-left text-[14px] border-collapse">
+                <thead>
+                  <tr className="border-b border-slate-200 bg-slate-50 text-[12px] font-semibold text-slate-500 uppercase tracking-wider">
+                    <th className="p-3.5">No. Pesanan</th>
+                    <th className="p-3.5">Dibuka</th>
+                    <th className="p-3.5">Tipe / Meja</th>
+                    <th className="p-3.5">Tamu / Pelanggan</th>
+                    <th className="p-3.5 text-center">Item</th>
+                    <th className="p-3.5">Status Layanan</th>
+                    <th className="p-3.5">Status Bayar</th>
+                    <th className="p-3.5 text-right">Total Tagihan</th>
+                    <th className="p-3.5">Operator</th>
+                    <th className="p-3.5 text-right">Aksi</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {paginatedOrders.length === 0 ? (
+                    <tr>
+                      <td colSpan={10} className="p-8 text-center text-slate-500">
+                        Tidak ada pesanan yang sesuai filter.
+                      </td>
+                    </tr>
+                  ) : (
+                    paginatedOrders.map((order) => {
+                      const itemCount = order.lines
+                        .filter((l) => !l.voided)
+                        .reduce((sum, l) => sum + l.quantity, 0);
 
-          <div className="flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-              disabled={currentPage === 1}
-              aria-label="Halaman sebelumnya"
-              className="h-8 w-8"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </Button>
-            <span className="font-semibold tabular-nums text-slate-900">
-              Hal. {currentPage} / {totalPages}
-            </span>
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-              disabled={currentPage === totalPages}
-              aria-label="Halaman berikutnya"
-              className="h-8 w-8"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </Button>
-          </div>
-        </div>
-      </Card>
+                      return (
+                        <tr
+                          key={order.id}
+                          className="hover:bg-slate-50/80 transition-colors h-[56px]"
+                        >
+                          <td className="p-3.5 font-bold tabular-nums text-slate-900">
+                            {order.orderNumber}
+                          </td>
+                          <td className="p-3.5 text-[13px] text-slate-500 tabular-nums">
+                            {formatDateTime(order.openedAt)}
+                          </td>
+                          <td className="p-3.5 font-medium text-slate-900">
+                            {order.type === 'dine_in'
+                              ? `Meja ${order.tableNumber ?? '-'}`
+                              : 'Bawa Pulang'}
+                          </td>
+                          <td className="p-3.5 text-[13px]">
+                            {order.customerName ? (
+                              <span className="font-medium text-slate-900">
+                                {order.customerName}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">{order.guestCount} tamu</span>
+                            )}
+                          </td>
+                          <td className="p-3.5 text-center tabular-nums font-semibold">
+                            {itemCount}
+                          </td>
+                          <td className="p-3.5">{renderStatusBadge(order.serviceStatus)}</td>
+                          <td className="p-3.5">{renderPaymentBadge(order.paymentStatus)}</td>
+                          <td className="p-3.5 text-right font-bold tabular-nums text-slate-900">
+                            {formatCents(order.totalDueCents)}
+                          </td>
+                          <td className="p-3.5 text-[13px] text-slate-500">
+                            {order.operatorName}
+                          </td>
+                          <td className="p-3.5 text-right">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {order.serviceStatus !== 'closed' &&
+                                order.serviceStatus !== 'canceled' && (
+                                  <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => onSelectOrderForRegister(order)}
+                                    title="Buka pesanan ini di layar Kasir"
+                                  >
+                                    Buka di Kasir
+                                  </Button>
+                                )}
+
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={() => setSelectedOrderId(order.id)}
+                                title="Lihat rincian struk & riwayat audit"
+                              >
+                                Detail
+                              </Button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Pagination Controls */}
+            <div className="p-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-2 text-[13px] text-slate-500">
+              <span>
+                Menampilkan{' '}
+                {filteredOrders.length === 0 ? 0 : (currentPage - 1) * rowsPerPage + 1} –{' '}
+                {Math.min(currentPage * rowsPerPage, filteredOrders.length)} dari{' '}
+                {filteredOrders.length} pesanan
+              </span>
+
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  disabled={currentPage === 1}
+                  aria-label="Halaman sebelumnya"
+                  className="h-8 w-8"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                </Button>
+                <span className="font-semibold tabular-nums text-slate-900">
+                  Hal. {currentPage} / {totalPages}
+                </span>
+                <Button
+                  variant="outline"
+                  size="icon"
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  disabled={currentPage === totalPages}
+                  aria-label="Halaman berikutnya"
+                  className="h-8 w-8"
+                >
+                  <ChevronRight className="w-4 h-4" />
+                </Button>
+              </div>
+            </div>
+          </Card>
+        </>
+      )}
+      </div>
 
       {/* Order Detail Modal */}
       <Dialog
         open={Boolean(selectedOrder)}
-        onClose={() => setSelectedOrder(null)}
+        onClose={() => setSelectedOrderId(null)}
         titleId="order-detail-title"
         maxWidthClass="max-w-4xl"
       >
@@ -790,7 +1041,10 @@ export function OrdersView({
           <>
             <div className="px-4 sm:px-6 py-3.5 sm:py-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50 shrink-0">
               <div className="flex flex-wrap items-center gap-2 min-w-0">
-                <span id="order-detail-title" className="text-[17px] sm:text-[20px] font-bold text-slate-900 tabular-nums">
+                <span
+                  id="order-detail-title"
+                  className="text-[17px] sm:text-[20px] font-bold text-slate-900 tabular-nums"
+                >
                   Pesanan {selectedOrder.orderNumber}
                 </span>
                 {renderStatusBadge(selectedOrder.serviceStatus)}
@@ -799,7 +1053,7 @@ export function OrdersView({
               <Button
                 variant="ghost"
                 size="icon"
-                onClick={() => setSelectedOrder(null)}
+                onClick={() => setSelectedOrderId(null)}
                 aria-label="Tutup detail pesanan"
                 className="-mr-2 shrink-0"
               >
@@ -862,12 +1116,13 @@ export function OrdersView({
                           ))}
                           {line.lineNote && (
                             <span className="block text-[11px] text-emerald-700 italic pl-3">
-                              "{line.lineNote}"
+                              &ldquo;{line.lineNote}&rdquo;
                             </span>
                           )}
                           {line.lineDiscountCents > 0 && (
                             <span className="block text-[11px] text-rose-700 font-medium pl-3">
-                              {line.lineDiscountLabel || 'Diskon'} (−{formatCents(line.lineDiscountCents)})
+                              {line.lineDiscountLabel || 'Diskon'} (−
+                              {formatCents(line.lineDiscountCents)})
                             </span>
                           )}
                           {line.voided && (
@@ -924,7 +1179,7 @@ export function OrdersView({
                         <Button
                           onClick={() => {
                             onSelectOrderForRegister(selectedOrder);
-                            setSelectedOrder(null);
+                            setSelectedOrderId(null);
                           }}
                           className="w-full"
                         >
@@ -981,6 +1236,11 @@ export function OrdersView({
                             <span>{p.method === 'cash' ? 'Tunai' : 'QRIS / Kartu'}</span>
                             <span className="tabular-nums">{formatCents(p.amountCents)}</span>
                           </div>
+                          {p.splitItems && p.splitItems.length > 0 && (
+                            <span className="text-[11px] text-slate-500">
+                              {p.splitItems.map((si) => `${si.quantity}x ${si.name}`).join(', ')}
+                            </span>
+                          )}
                           <span className="text-[11px] text-slate-500">
                             {formatTime(p.timestamp)} • oleh {p.operatorName}
                           </span>
@@ -1044,7 +1304,7 @@ export function OrdersView({
         maxWidthClass="max-w-md"
       >
         {selectedOrder && (
-          <div className="p-6 flex flex-col gap-4">
+          <div className="p-6 flex flex-col gap-4 overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-slate-200">
               <h3 id="refund-modal-title" className="font-semibold text-[17px] text-slate-900">
                 Catat Refund untuk {selectedOrder.orderNumber}
@@ -1081,9 +1341,7 @@ export function OrdersView({
             </div>
 
             <div className="flex flex-col gap-1.5">
-              <label className="text-[13px] font-medium text-slate-900">
-                Metode Refund
-              </label>
+              <label className="text-[13px] font-medium text-slate-900">Metode Refund</label>
               <Select
                 value={refundMethod}
                 onChange={(e) => setRefundMethod(e.target.value as 'cash' | 'card_demo')}
@@ -1128,7 +1386,7 @@ export function OrdersView({
         maxWidthClass="max-w-md"
       >
         {selectedOrder && (
-          <div className="p-6 flex flex-col gap-4">
+          <div className="p-6 flex flex-col gap-4 overflow-y-auto">
             <div className="flex items-center gap-2 text-rose-700">
               <AlertTriangle className="w-5 h-5" />
               <h3 id="cancel-order-title" className="font-semibold text-[17px] text-slate-900">
@@ -1148,6 +1406,134 @@ export function OrdersView({
             </div>
           </div>
         )}
+      </Dialog>
+      {/* Unified Orders Filter Modal / Bottom Sheet / Side Drawer */}
+      <Dialog
+        open={isFilterOpen}
+        onClose={() => setIsFilterOpen(false)}
+        titleId="orders-filter-title"
+        maxWidthClass="max-w-lg"
+      >
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2">
+            <SlidersHorizontal className="w-4 h-4 text-slate-700" />
+            <h3 id="orders-filter-title" className="font-display font-bold text-base text-slate-900">
+              Filter Pesanan
+            </h3>
+          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon"
+            onClick={() => setIsFilterOpen(false)}
+            aria-label="Tutup filter"
+          >
+            <X className="w-4 h-4" />
+          </Button>
+        </div>
+
+        <div className="p-5 overflow-y-auto flex-1 flex flex-col gap-5">
+          {/* Tipe Layanan */}
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Tipe Layanan
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {TYPE_FILTER_OPTIONS.map((opt) => {
+                const isSelected = typeFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setTypeFilter(opt.value);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Status Layanan */}
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Status Layanan
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {SERVICE_FILTER_OPTIONS.map((opt) => {
+                const isSelected = serviceStatusFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setServiceStatusFilter(opt.value);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Status Bayar */}
+          <div className="flex flex-col gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-500">
+              Status Bayar
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {PAYMENT_FILTER_OPTIONS.map((opt) => {
+                const isSelected = paymentStatusFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => {
+                      setPaymentStatusFilter(opt.value);
+                      setCurrentPage(1);
+                    }}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-semibold border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-slate-900 border-slate-900 text-white shadow-xs'
+                        : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-50'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+
+        <div className="px-5 py-3.5 border-t border-slate-200 bg-slate-50/70 flex items-center justify-between gap-2 shrink-0">
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={activeFilterCount === 0}
+            onClick={handleResetFilters}
+          >
+            Reset
+          </Button>
+          <Button type="button" onClick={() => setIsFilterOpen(false)}>
+            Tampilkan ({filteredOrders.length})
+          </Button>
+        </div>
       </Dialog>
     </div>
   );

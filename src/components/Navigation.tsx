@@ -9,7 +9,6 @@ import {
   Boxes,
   CalendarClock,
   ChartColumn,
-  ChefHat,
   ChevronDown,
   Clock,
   Grid2x2,
@@ -50,8 +49,7 @@ const NAV_GROUPS: Array<{ title: string; items: NavItemDef[] }> = [
     title: 'Layanan',
     items: [
       { id: 'register', label: 'Kasir', icon: SquareAsterisk },
-      { id: 'orders', label: 'Pesanan', icon: ReceiptText },
-      { id: 'kitchen', label: 'Bar & Dapur', icon: ChefHat },
+      { id: 'orders', label: 'Orders', icon: ReceiptText },
       { id: 'tables', label: 'Meja', icon: Grid2x2 },
       { id: 'reservations', label: 'Reservasi', icon: CalendarClock },
     ],
@@ -114,19 +112,11 @@ export function Navigation({
   };
 
   const getBadge = (id: ActiveNav) => {
-    if (id === 'orders' && openOrdersCount > 0) {
+    const ordersCount = Math.max(openOrdersCount, activeTicketsCount);
+    if (id === 'orders' && ordersCount > 0) {
       return {
-        count: openOrdersCount,
-        aria: `${openOrdersCount} pesanan aktif`,
-        cls: 'bg-slate-900 text-white',
-        selectedCls: 'bg-white/20 text-white',
-        dotCls: 'bg-slate-900',
-      };
-    }
-    if (id === 'kitchen' && activeTicketsCount > 0) {
-      return {
-        count: activeTicketsCount,
-        aria: `${activeTicketsCount} tiket aktif`,
+        count: ordersCount,
+        aria: `${ordersCount} pesanan aktif`,
         cls: 'bg-slate-900 text-white',
         selectedCls: 'bg-white/20 text-white',
         dotCls: 'bg-slate-900',
@@ -272,9 +262,9 @@ export function Navigation({
 
   const mobilePrimaryItems: NavItemDef[] = [
     { id: 'register', label: 'Kasir', icon: SquareAsterisk },
-    { id: 'orders', label: 'Pesanan', icon: ReceiptText },
-    { id: 'kitchen', label: 'Dapur', icon: ChefHat },
+    { id: 'orders', label: 'Orders', icon: ReceiptText },
     { id: 'tables', label: 'Meja', icon: Grid2x2 },
+    { id: 'reservations', label: 'Reservasi', icon: CalendarClock },
   ];
   const isMoreActive = !mobilePrimaryItems.some((item) => item.id === activeNav);
 
@@ -298,11 +288,15 @@ export function Navigation({
             aria-label={`${restaurantName}, kembali ke beranda`}
             className="flex flex-col min-w-0 rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-900/20 focus-visible:ring-offset-2"
           >
-            <span className="font-semibold text-[16px] sm:text-[17px] leading-tight text-slate-900 tracking-tight font-serif truncate">
+            <span className="font-bold text-[16px] sm:text-[17px] leading-tight text-slate-900 tracking-tight font-display truncate">
               {restaurantName}
             </span>
-            <span className="text-[11px] leading-none text-slate-500 truncate">
-              Kedai Kopi & Roti Panggang
+            <span className="lg:hidden text-[11px] leading-none font-medium text-slate-500 truncate">
+              {NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === activeNav)?.label ??
+                'Kedai Kopi & Roti Panggang'}
+            </span>
+            <span className="hidden lg:inline text-[11px] leading-none text-slate-500 truncate">
+              Kedai Kopi &amp; Roti Panggang
             </span>
           </a>
         </div>
@@ -501,7 +495,7 @@ export function Navigation({
       >
         <div className="flex items-center justify-between pb-3 mb-1 border-b border-slate-200">
           <div>
-            <div id="mobile-drawer-title" className="font-semibold text-[18px] text-slate-900 font-serif">
+            <div id="mobile-drawer-title" className="font-bold text-[18px] text-slate-900 font-display">
               {restaurantName}
             </div>
             <div className="mt-1">

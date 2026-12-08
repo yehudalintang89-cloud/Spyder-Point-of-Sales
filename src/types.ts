@@ -1,7 +1,6 @@
 export type ActiveNav =
   | 'register'
   | 'orders'
-  | 'kitchen'
   | 'tables'
   | 'reservations'
   | 'menu'
@@ -73,7 +72,7 @@ export interface RestaurantSettings {
   kdsWarnMinutes: number;
   kdsLateMinutes: number;
   kdsEnabled: boolean;
-  registerTileStyle: 'photo' | 'compact';
+  registerTileStyle: 'photo' | 'compact' | 'scroll_spy';
   compReasons: string[];
 }
 
@@ -190,9 +189,9 @@ export interface PaymentRecord {
   shiftId: string | null;
   method: 'cash' | 'card_demo';
   amountCents: number;
-  tipCents?: number;
   tenderedCents?: number;
   changeDueCents?: number;
+  splitItems?: Array<{ lineId: string; name: string; quantity: number }>;
   operatorId: string;
   operatorName: string;
 }

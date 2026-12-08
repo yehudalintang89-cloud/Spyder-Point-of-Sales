@@ -21,7 +21,6 @@ export interface LandingStats {
     covers: number;
     cashCents: number;
     cardCents: number;
-    cardTipsCents: number;
   };
   hourly7: Array<{ hour: number; avgNetCents: number; checks: number }>;
   photoItems: MenuItem[];
@@ -71,7 +70,6 @@ export function getLandingStats(
       covers: z.report.covers,
       cashCents: z.report.cashPaymentsCents,
       cardCents: z.report.cardPaymentsCents,
-      cardTipsCents: z.report.cardTipsCents,
     },
     hourly7: [
       ...r7.hourly.map((h) => ({ hour: h.hour, avgNetCents: h.avgNetCents, checks: h.checks })),

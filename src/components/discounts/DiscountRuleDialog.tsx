@@ -205,7 +205,7 @@ export function DiscountRuleDialog({
   return (
     <Dialog open={open} onClose={onClose} titleId="rule-dialog-title" maxWidthClass="max-w-[540px]">
       <div className="px-5 py-4 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between shrink-0">
-        <h2 id="rule-dialog-title" className="font-serif font-semibold text-lg text-slate-900">
+        <h2 id="rule-dialog-title" className="font-display font-bold text-lg text-slate-900">
           {editing ? 'Ubah Aturan Diskon' : 'Aturan Diskon Baru'}
         </h2>
         <Button

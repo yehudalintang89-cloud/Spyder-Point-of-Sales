@@ -59,7 +59,7 @@ export function AnimatedTabs<T extends string>({
                   transition={
                     shouldReduceMotion
                       ? { duration: 0 }
-                      : { type: 'spring', stiffness: 450, damping: 35 }
+                      : { duration: 0.13, ease: [0.22, 1, 0.36, 1] }
                   }
                   className="absolute bottom-0 left-0 right-0 h-0.5 bg-slate-900 rounded-full"
                 />
@@ -100,7 +100,7 @@ export function AnimatedTabs<T extends string>({
                 transition={
                   shouldReduceMotion
                     ? { duration: 0 }
-                    : { type: 'spring', stiffness: 460, damping: 34 }
+                    : { duration: 0.13, ease: [0.22, 1, 0.36, 1] }
                 }
                 className="absolute inset-0 rounded-lg bg-slate-900 shadow-xs"
               />
